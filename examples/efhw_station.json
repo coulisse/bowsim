@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0",
+  "project_meta": {"name": "Example_EFHW", "quality_preset": "balanced",
+                   "origin_wgs84": {"lat": 0.0, "lon": 0.0, "alt_m": 0.0}},
+  "environment": {
+    "ground_type": {"name": "average_agricultural", "eps_r": 13.0, "sigma_s_m": 0.005},
+    "buildings": [{"id": "home_main", "is_host": true,
+      "footprint_xy": [[0, 0], [12, 0], [12, 10], [0, 10]], "eave_height_m": 6.5,
+      "roof": {"type": "gable", "ridge_height_m": 9.0, "ridge_axis": "X", "material": "clay_tiles"},
+      "wall_material": "reinforced_concrete", "metal_gutters": true}],
+    "obstacles": [{"id": "tree_1", "type": "tree", "base_xyz": [23, 8, 0], "height_m": 14.0, "crown_radius_m": 3.5}]
+  },
+  "constraints": {"anchors": [
+    {"id": "anc_roof_mast", "xyz": [6, 5, 9], "max_mast_add_m": 4.0, "max_load_kg": 25.0, "allow_feedpoint": true},
+    {"id": "anc_tree_1", "xyz": [22, 8, 11], "max_load_kg": 10.0},
+    {"id": "anc_fence", "xyz": [24, 14, 6], "max_load_kg": 5.0}
+  ]},
+  "rf_station": {
+    "shack_xyz": [3, 2, 3.5], "tx_power_w": 100.0, "atu": {"location": "shack"},
+    "coax": {"type": "LMR-400", "path_xyz": [[3, 2, 3.5], [3, 5, 6.5], [6, 5, 11]],
+             "chokes": [{"position_from_feed_m": 5.0, "z_cm_ohm": [3000, 500]}], "shield_ground_at_shack": true},
+    "ground_system": {"type": "rod", "resistance_ohm": 15.0}
+  },
+  "antenna": {
+    "family": "efhw",
+    "nodes": [{"id": "n_feed", "xyz": [6, 5, 11], "anchor_id": "anc_roof_mast", "mast_add_m": 2.0},
+              {"id": "n_tree", "xyz": [22, 8, 11], "anchor_id": "anc_tree_1"},
+              {"id": "n_end", "xyz": [24, 14, 6], "anchor_id": "anc_fence"}],
+    "conductors": [
+      {"id": "w1", "from": "n_feed", "to": "n_tree", "diameter_mm": 1.5, "insulation": {"thickness_mm": 0.5, "eps_r": 3.0}, "tension_n": 40.0},
+      {"id": "w2", "from": "n_tree", "to": "n_end", "diameter_mm": 1.5, "insulation": {"thickness_mm": 0.5, "eps_r": 3.0}, "tension_n": 40.0}],
+    "feed": {"conductor_id": "w1", "position_norm": 0.0,
+             "transformer": {"type": "unun", "ratio": 49.0, "loss_db_by_mhz": [[3.6, 0.6], [14.1, 0.4], [28.5, 0.8]], "z_cm_ohm": [1200, 800]}},
+    "lumped_loads": [{"id": "coil_80m", "type": "coil", "conductor_id": "w2", "position_norm": 0.5, "l_uh": 34.0, "q_factor": 180.0}]
+  }
+}

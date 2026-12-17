@@ -1,0 +1,394 @@
+"""2D plan and elevation views with mouse drawing, dragging and snapping."""
+
+from __future__ import annotations
+
+import itertools
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QWidget
+
+from bowsim.gui import items as scene
+from bowsim.gui import tiles
+from bowsim.gui.document import Document
+from bowsim.terrain_gis import enu
+
+AXES = {"plan": (0, 1), "front": (0, 2), "side": (1, 2)}
+COLOURS = {"building": "#8d6e63", "pv": "#1a237e", "downpipe": "#546e7a", "obstacle": "#2e7d32",
+           "anchor": "#6a1b9a", "box": "#c62828", "node": "#e65100", "conductor": "#e65100", "load": "#00838f",
+           "feed": "#d50000", "source": "#d50000", "cable": "#212121", "choke": "#0277bd", "radial": "#795548",
+           "shack": "#37474f"}
+MATERIAL = {"reinforced_concrete": "#9e9e9e", "brick": "#c1694f", "wood": "#a67c52", "metal_frame": "#78909c"}
+MY_HOUSE = "#1e6fd9"
+PIXELS = 9  # pick and snap radius
+
+
+def _imported(item) -> bool:
+    return item.ref[0] == "building" and str(item.ref[1]).startswith("osm_")
+
+
+class Canvas(QWidget):
+    cursor_moved = Signal(str)
+
+    def __init__(self, document: Document, window, projection: str) -> None:
+        super().__init__()
+        self.doc, self.window_, self.projection = document, window, projection
+        self.scale, self.centre = 14.0, np.array([0.0, 0.0 if projection == "plan" else 8.0])
+        self.points: list[np.ndarray] = []  # points of the drawing in progress
+        self.anchors_hit: list[str | None] = []
+        self.hover: np.ndarray | None = None
+        self.drag = None  # (ref, vertex index, preview position, anchor id)
+        self.pan_from = None
+        self.background: tuple[QImage, float, float, float] | None = None  # image, x, y, metres per pixel
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMinimumSize(250, 180)
+        for signal in (document.changed, document.selection_changed, document.layers_changed):
+            signal.connect(self.update)
+
+    # --- coordinates -----------------------------------------------------
+    def to_screen(self, xyz) -> QPointF:
+        h, v = AXES[self.projection]
+        return QPointF(self.width() / 2 + (xyz[h] - self.centre[0]) * self.scale,
+                       self.height() / 2 - (xyz[v] - self.centre[1]) * self.scale)
+
+    def to_world(self, pos: QPointF, base=None) -> np.ndarray:
+        """3D point under the cursor; the axis normal to the view is taken from ``base``."""
+        h, v = AXES[self.projection]
+        out = np.array(base, float) if base is not None else np.array(
+            [0.0, 0.0, self.window_.work_height() if self.projection == "plan" else 0.0])
+        out[h] = self.centre[0] + (pos.x() - self.width() / 2) / self.scale
+        out[v] = self.centre[1] - (pos.y() - self.height() / 2) / self.scale
+        return out
+
+    def visible_items(self) -> list[scene.Item]:
+        return [i for i in scene.items(self.doc.project) if scene.LAYER_OF[i.ref[0]] not in self.doc.hidden]
+
+    def outline(self, item: scene.Item) -> list[np.ndarray]:
+        """Polyline to draw in this projection (elevation views show extrusions)."""
+        points = list(item.points)
+        if item.ref[0] == "box":
+            a, b = item.points
+            h, v = AXES[self.projection]
+            corners = []
+            for ch, cv in ((a, a), (b, a), (b, b), (a, b), (a, a)):
+                p = a.copy()
+                p[h], p[v] = ch[h], cv[v]
+                corners.append(p)
+            return corners
+        if self.projection != "plan" and item.height and item.ref[0] in ("building", "obstacle", "downpipe"):
+            top = [p + [0, 0, item.height] for p in item.points]
+            if item.closed:
+                h = AXES[self.projection][0]
+                low, high = (min(points, key=lambda p: p[h]), max(points, key=lambda p: p[h]))
+                return [low, high, high + [0, 0, item.height], low + [0, 0, item.height], low]
+            return [points[0], top[0]]
+        return points + points[:1] if item.closed else points
+
+    # --- painting --------------------------------------------------------
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#fafafa"))
+        if self.background and self.projection == "plan":
+            image, x, y, mpp = self.background
+            top_left = self.to_screen((x, y + image.height() * mpp, 0))
+            painter.setOpacity(0.55)
+            painter.drawImage(QRectF(top_left.x(), top_left.y(), image.width() * mpp * self.scale,
+                                     image.height() * mpp * self.scale), image)
+            painter.setOpacity(1.0)
+        self._map(painter)
+        self._grid(painter)
+        errors = self.window_.problem_refs()
+        mechanics = self.window_.mechanics
+        for item in self.visible_items():
+            kind = item.ref[0]
+            selected = item.ref in self.doc.selection
+            colour = QColor("#ff1744" if item.ref in errors else COLOURS[kind])
+            house = kind == "building" and scene.model_of(self.doc.project, item.ref).is_host
+            if kind == "building" and item.ref not in errors:
+                colour = QColor(MY_HOUSE if house else
+                                MATERIAL[scene.model_of(self.doc.project, item.ref).wall_material])
+            painter.setPen(QPen(colour, 4 if selected else 2,
+                                Qt.PenStyle.DashLine if kind == "box" else Qt.PenStyle.SolidLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            path = [self.to_screen(p) for p in self.outline(item)]
+            if house and self.projection == "plan":
+                painter.setBrush(QColor(30, 111, 217, 70))
+                painter.drawPolygon(QPolygonF(path))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            if len(path) > 1:
+                painter.drawPolyline(QPolygonF(path))
+            if kind == "obstacle" and len(item.points) == 1:
+                o = scene.model_of(self.doc.project, item.ref)
+                if o.type == "tree":
+                    centre = self.to_screen(item.points[0] + [0, 0, 0 if self.projection == "plan"
+                                                              else o.height_m - o.crown_radius_m])
+                    r = o.crown_radius_m * self.scale
+                    painter.drawEllipse(centre, r, r)
+            if item.draggable and (kind in ("node", "anchor", "load", "feed", "choke", "shack", "source",
+                                            "obstacle", "downpipe") or selected):
+                size = {"node": 4, "feed": 7, "anchor": 6, "shack": 6}.get(kind, 4) + (2 if selected else 0)
+                painter.setBrush(colour if kind not in ("anchor", "feed") else Qt.BrushStyle.NoBrush)
+                for p in item.points:
+                    c = self.to_screen(p)
+                    if kind in ("shack", "load", "choke"):
+                        painter.drawRect(QRectF(c.x() - size, c.y() - size, 2 * size, 2 * size))
+                    else:
+                        painter.drawEllipse(c, size, size)
+            if selected or house or not _imported(item):  # hundreds of imported names would hide the map
+                self._label(painter, item, mechanics, selected)
+        self._preview(painter)
+        painter.setPen(QColor("#616161"))
+        _h, _v = AXES[self.projection]
+        painter.drawText(8, 16, {"plan": "Plan (X East, Y North)", "front": "Front elevation (X East, Z up)",
+                                 "side": "Side elevation (Y North, Z up)"}[self.projection])
+
+    def _map(self, painter) -> None:
+        source, origin = self.window_.map_source(), self.doc.project.project_meta.origin_wgs84
+        if source is None or origin is None or self.projection != "plan":
+            return
+        half = np.array([self.width(), self.height()]) / 2 / self.scale
+        lat, lon = enu.to_latlon(origin.lat, origin.lon, self.centre[0] + half[0] * np.array([-1, 1]),
+                                 self.centre[1] + half[1] * np.array([1, -1]))
+        zoom = tiles.zoom_for(1 / (self.scale * self.devicePixelRatioF()), origin.lat)
+        x0, y0 = tiles.tile_of(lat[0], lon[0], zoom)
+        x1, y1 = tiles.tile_of(lat[1], lon[1], zoom)
+        xs, ys = range(int(x0), int(x1) + 1), range(int(y0), int(y1) + 1)
+        if len(xs) * len(ys) > 80:
+            return
+        for tx in xs:
+            for ty in ys:
+                image = source.get(zoom, tx, ty)
+                if image is None:
+                    continue
+                corners = [tiles.corner_of(tx, ty, zoom), tiles.corner_of(tx + 1, ty + 1, zoom)]
+                x, y = enu.to_enu(origin.lat, origin.lon, [c[0] for c in corners], [c[1] for c in corners])
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.setOpacity(0.85)
+                painter.drawImage(QRectF(self.to_screen((x[0], y[0], 0)), self.to_screen((x[1], y[1], 0))), image)
+                painter.setOpacity(1.0)
+        painter.setPen(QColor("#212121"))
+        painter.drawText(self.rect().adjusted(0, 0, -6, -4), Qt.AlignmentFlag.AlignRight
+                         | Qt.AlignmentFlag.AlignBottom, tiles.CREDIT)
+
+    def _label(self, painter, item, mechanics, selected) -> None:
+        kind, key = item.ref
+        text = ""
+        if kind == "conductor" and mechanics and key in mechanics.wires:
+            text = f"{key} {mechanics.wires[key]['cut_length_m']:.2f} m"
+        elif kind == "anchor":
+            load = mechanics.anchor_loads_kg.get(key) if mechanics else None
+            text = key + (f" {load:.1f} kg" if load is not None else "")
+        elif kind in ("building", "obstacle", "box", "feed", "load") or selected:
+            text = item.label
+        if text:
+            where = self.to_screen(np.mean(item.points, axis=0))
+            painter.setPen(QColor("#263238"))
+            painter.drawText(where + QPointF(8, -6), text)
+
+    def _grid(self, painter) -> None:
+        step = self.window_.grid_step()
+        while step * self.scale < 14:
+            step *= 5
+        for axis, size in ((0, self.width()), (1, self.height())):
+            half = size / 2 / self.scale
+            for value in np.arange(np.floor((self.centre[axis] - half) / step) * step,
+                                   self.centre[axis] + half + step, step):
+                painter.setPen(QPen(QColor("#9e9e9e" if abs(value) < 1e-9 else "#e0e0e0"), 1))
+                if axis == 0:
+                    x = self.width() / 2 + (value - self.centre[0]) * self.scale
+                    painter.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+                else:
+                    y = self.height() / 2 - (value - self.centre[1]) * self.scale
+                    painter.drawLine(QPointF(0, y), QPointF(self.width(), y))
+
+    def _preview(self, painter) -> None:
+        painter.setPen(QPen(QColor("#2962ff"), 2, Qt.PenStyle.DashLine))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        chain = self.points + ([self.hover] if self.hover is not None and self.points else [])
+        if len(chain) > 1:
+            painter.drawPolyline(QPolygonF([self.to_screen(p) for p in chain]))
+            d = chain[-1] - chain[-2]
+            painter.drawText(self.to_screen(chain[-1]) + QPointF(10, 14),
+                             f"{np.linalg.norm(d):.2f} m, az {np.degrees(np.arctan2(d[0], d[1])) % 360:.0f}°")
+        if self.drag:
+            painter.drawEllipse(self.to_screen(self.drag[2]), 7, 7)
+        if self.hover is not None and self.window_.tool != "select":
+            painter.drawEllipse(self.to_screen(self.hover), 3, 3)
+
+    # --- picking and snapping --------------------------------------------
+    def pick(self, pos: QPointF):
+        """(item, vertex index or None) nearest to the cursor; vertices win over edges."""
+        cursor = np.array([pos.x(), pos.y()])
+        best_vertex, best_edge = (PIXELS, None, None), (PIXELS, None)
+        for item in reversed(self.visible_items()):
+            if scene.LAYER_OF[item.ref[0]] in self.doc.locked:
+                continue
+            if item.draggable:
+                for i, p in enumerate(item.points):
+                    q = self.to_screen(p)
+                    d = float(np.hypot(*(cursor - (q.x(), q.y()))))
+                    if d < best_vertex[0]:
+                        best_vertex = (d, item, i)
+            path = [self.to_screen(p) for p in self.outline(item)]
+            for a, b in itertools.pairwise(path):
+                a, b = np.array([a.x(), a.y()]), np.array([b.x(), b.y()])
+                ab = b - a
+                t = np.clip((cursor - a) @ ab / max(ab @ ab, 1e-9), 0, 1)
+                d = float(np.linalg.norm(a + t * ab - cursor))
+                if d < best_edge[0]:
+                    best_edge = (d, item)
+        if best_vertex[1]:
+            return best_vertex[1], best_vertex[2]
+        return best_edge[1], None
+
+    def snap(self, pos: QPointF, base=None, ignore=None) -> tuple[np.ndarray, str | None]:
+        """Snap priority: anchor, vertex, edge, grid. Returns (point, anchor id)."""
+        free = self.to_world(pos, base)
+        if not self.window_.snapping():
+            return free, None
+        h, v = AXES[self.projection]
+        vertices, edges = [], []
+        for item in self.visible_items():
+            if item.ref == ignore or item.ref[0] in ("feed", "load", "choke", "source"):
+                continue
+            for p in item.points:
+                q = self.to_screen(p)
+                d = float(np.hypot(q.x() - pos.x(), q.y() - pos.y()))
+                if d < PIXELS:
+                    vertices.append((item.ref[0] != "anchor", d, len(vertices), p, item.ref))
+            path = self.outline(item)
+            for a, b in itertools.pairwise(path):
+                ab = b[[h, v]] - a[[h, v]]
+                if not ab @ ab:
+                    continue
+                t = float(np.clip((free[[h, v]] - a[[h, v]]) @ ab / (ab @ ab), 0, 1))
+                p = a + t * (b - a)
+                q = self.to_screen(p)
+                d = float(np.hypot(q.x() - pos.x(), q.y() - pos.y()))
+                if d < PIXELS / 2:
+                    edges.append((d, len(edges), p))
+        if vertices:
+            _, _, _, p, ref = min(vertices, key=lambda x: x[:3])
+            if ref[0] == "anchor":
+                return p.copy(), ref[1]
+            out = free.copy()
+            out[[h, v]] = p[[h, v]]
+            return out, None
+        if edges:
+            out = free.copy()
+            out[[h, v]] = min(edges, key=lambda x: x[:2])[2][[h, v]]
+            return out, None
+        step = self.window_.grid_step()
+        out = free.copy()
+        out[h], out[v] = np.round(out[h] / step) * step, np.round(out[v] / step) * step
+        return out, None
+
+    # --- events ----------------------------------------------------------
+    def mousePressEvent(self, event) -> None:
+        pos = event.position()
+        if event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton):
+            if event.button() == Qt.MouseButton.RightButton and self.points:
+                self.finish()
+            else:
+                self.pan_from = pos
+            return
+        if self.window_.tool == "select":
+            item, index = self.pick(pos)
+            if item is None:
+                self.doc.select()
+                self.pan_from = pos
+                return
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.doc.select(*[r for r in self.doc.selection if r != item.ref], item.ref)
+            else:
+                self.doc.select(item.ref)
+            if index is not None and item.draggable:
+                self.drag = (item.ref, index, item.points[index].copy(), None, pos, False)
+        else:
+            point, anchor = self.snap(pos)
+            self.window_.click(self, point, anchor, pos)
+        self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        pos = event.position()
+        if self.pan_from is not None:
+            d = pos - self.pan_from
+            self.centre -= np.array([d.x(), -d.y()]) / self.scale
+            self.pan_from = pos
+        elif self.drag:
+            ref, index, _start, _, origin, moved = self.drag
+            if moved or (pos - origin).manhattanLength() > 3:
+                base = next(i for i in self.visible_items() if i.ref == ref).points[index]
+                point, anchor = self.snap(pos, base, ignore=ref)
+                self.drag = (ref, index, point, anchor, origin, True)
+        self.hover = self.snap(pos)[0]
+        h, v = AXES[self.projection]
+        self.cursor_moved.emit(f"{'XYZ'[h]} = {self.hover[h]:.2f} m   {'XYZ'[v]} = {self.hover[v]:.2f} m")
+        self.update()
+
+    def mouseReleaseEvent(self, _event) -> None:
+        self.pan_from = None
+        if self.drag:
+            ref, index, point, anchor, _, moved = self.drag
+            self.drag = None
+            if moved:
+                self.doc.edit(lambda p: scene.set_vertex(p, ref, index, point, anchor))
+        self.update()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self.window_.tool == "select":
+            item = self.pick(event.position())[0]
+            if item is not None and item.ref[0] == "building":
+                self.drag = None
+                self.window_.edit_building(item.ref[1])
+                return
+        self.finish()
+
+    def contextMenuEvent(self, event) -> None:
+        if self.window_.tool != "select":
+            return
+        item = self.pick(QPointF(event.pos()))[0]
+        if item is not None and item.ref[0] == "building":
+            self.doc.select(item.ref)
+            self.window_.building_menu(item.ref[1]).exec(event.globalPos())
+
+    def finish(self) -> None:
+        if self.points:
+            self.window_.finish(self)
+
+    def cancel(self) -> None:
+        self.points, self.anchors_hit, self.drag = [], [], None
+        self.update()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.finish()
+        elif event.key() == Qt.Key.Key_Escape:
+            self.cancel()
+            self.window_.set_tool("select")
+        else:
+            super().keyPressEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        before = self.to_world(event.position())
+        self.scale = float(np.clip(self.scale * 1.0015 ** event.angleDelta().y(), 0.02, 500))
+        after = self.to_world(event.position())
+        h, v = AXES[self.projection]
+        self.centre += before[[h, v]] - after[[h, v]]
+        self.update()
+
+    def fit(self) -> None:
+        items = self.visible_items()
+        own = [i for i in items if not _imported(i)] or items  # frame the station, not the whole import
+        points = [p for i in own for p in self.outline(i)]
+        if points:
+            h, v = AXES[self.projection]
+            a = np.array(points)[:, [h, v]]
+            low, high = a.min(axis=0), a.max(axis=0)
+            self.centre = (low + high) / 2
+            span = np.maximum(high - low, 40) * 1.25  # never frame just a point
+            self.scale = float(min(max(self.width(), 250) / span[0], max(self.height(), 180) / span[1]))
+        self.update()

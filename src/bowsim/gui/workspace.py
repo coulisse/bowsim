@@ -1,0 +1,203 @@
+"""Station and antenna workspaces of the main window.
+
+The station workspace edits a scratch project holding only the station; the antenna project waits
+aside with its undo history and receives the station when the workspace is left.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+from bowsim.gui import environment
+from bowsim.gui.document import new_project
+from bowsim.gui.stations import StationList
+from bowsim.schema.models import Project
+from bowsim.schema.station import Library, Station
+
+STATION_TOOLS = {"origin", "building", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
+ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "resistor", "source", "stub", "choke", "radial"}
+STATION_LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "station")
+ANTENNA_LAYERS = ("antenna", "cable")
+
+
+def blank_station_project(station: Station) -> Project:
+    project = station.apply(new_project())
+    project.project_meta.name = station.name
+    project.project_meta.station_id = None  # here the station itself is edited: no link, no guard
+    return project
+
+
+class Workspaces:
+    """Mixed into MainWindow."""
+
+    station: Station | None = None  # set while the station workspace is open
+    _antenna_state: tuple | None = None
+
+    def library(self) -> Library:
+        return Library(environment.data_directory() / "stations")
+
+    def linked(self) -> bool:
+        return self.station is None and self.doc.project.project_meta.station_id is not None
+
+    def refresh_workspace(self) -> None:
+        """Show the tools of the current workspace and lock what belongs to the other one."""
+        station, linked = self.station is not None, self.linked()
+        for tool, action in self.tool_actions.items():
+            action.setVisible(tool not in ANTENNA_TOOLS if station else not (linked and tool in STATION_TOOLS))
+        for action in self.station_only_actions:
+            action.setEnabled(not linked)
+        for action in self.antenna_only_actions:
+            action.setEnabled(not station)
+        self.station_action.setChecked(station)
+        self.antenna_action.setChecked(not station)
+        self.save_station_action.setEnabled(station)
+        self.results_panel.setVisible(not station)  # nothing to simulate: the room goes to the map
+        self.antenna_tool_bar.setVisible(not station)
+        hidden = set(ANTENNA_LAYERS) if station else set()
+        locked = set(STATION_LAYERS) if linked else set()
+        key = (station, linked)
+        if key != getattr(self, "_layout_key", None):
+            self._layout_key = key
+            self.doc.hidden, self.doc.locked = hidden, locked
+            for layer, (show, lock) in self.layer_boxes.items():
+                for box, value in ((show, layer not in hidden), (lock, layer in locked)):
+                    box.blockSignals(True)
+                    box.setChecked(value)
+                    box.blockSignals(False)
+                    box.setEnabled(not (station and layer in ANTENNA_LAYERS))
+            self.doc.layers_changed.emit()
+        if self.tool != "select" and not self.tool_actions[self.tool].isVisible():
+            self.set_tool("select")
+        meta = self.doc.project.project_meta
+        where = (f"STATION: {self.station.name}" if station else
+                 f"ANTENNA on station: {meta.station_name}" if linked else "ANTENNA (no saved station)")
+        self.workspace_label.setText(f"  {where}  ")
+
+    # --- switching ----------------------------------------------------------
+    def edit_station(self, station: Station) -> None:
+        if self.download and self.download.isRunning():
+            self.doc.message.emit("Wait for the download to finish")
+            return
+        if self.station is not None and not self.leave_station():
+            return
+        self.cancel_simulation()
+        current = bool(self.results) and self.result_revision == self.doc.revision
+        self._antenna_state = (self.doc.stash(), self.results, current)
+        self.station = station
+        self.results = []
+        self.doc.reset(blank_station_project(station))
+        self.show_results()
+        self.fit()
+
+    def station_changed(self) -> bool:
+        if self.station is None:
+            return False
+        return Station.from_project(self.doc.project, self.station.name).content() != self.station.content()
+
+    def save_station(self) -> None:
+        if self.station is None:
+            return
+        self.station = Station.from_project(self.doc.project, self.station.name, self.station.id)
+        self.library().save(self.station)
+        self.doc.saved_revision = self.doc.revision
+        self.doc.message.emit(f"Station '{self.station.name}' saved")
+
+    def leave_station(self) -> bool:
+        """Back to the antenna; False if the user cancels."""
+        if self.station is None:
+            return True
+        if self.download and self.download.isRunning():
+            self.doc.message.emit("Wait for the download to finish")
+            return False
+        if self.station_changed():
+            buttons = QMessageBox.StandardButton
+            answer = QMessageBox.question(self, "Station", f"Save the changes to station '{self.station.name}'?",
+                                          buttons.Yes | buttons.No | buttons.Cancel)
+            if answer == buttons.Cancel:
+                return False
+            if answer == buttons.Yes:
+                self.save_station()
+        self.station = None
+        state, self.results, current = self._antenna_state
+        self.doc.restore(state)
+        self.result_revision = self.doc.revision if current else -1
+        self.sync_station()
+        self.show_results()
+        self.fit()
+        return True
+
+    def sync_station(self) -> None:
+        """Give the antenna project the current content of its station."""
+        station_id = self.doc.project.project_meta.station_id
+        if not station_id:
+            return
+        station = self.library().get(station_id)
+        if station is None:
+            self.doc.message.emit("This station is not in your list: the copy in the antenna file is used")
+            return
+        updated = station.apply(self.doc.project)
+        if updated != self.doc.project:
+            self.doc.adopt_station(updated)
+            self.doc.message.emit(f"Station '{station.name}' has changed: simulate again")
+
+    # --- commands -----------------------------------------------------------
+    def show_stations(self, for_new_antenna: bool = False) -> None:
+        dialog = StationList(self, self.library(), for_new_antenna)
+        if not dialog.exec():
+            return
+        if dialog.action == "edit":
+            self.edit_station(dialog.station)
+        elif dialog.action == "antenna":
+            self.new_antenna(dialog.station)
+        else:
+            self.new_antenna(None)
+
+    def new_antenna(self, station: Station | None) -> None:
+        if not self.leave_station() or not self._confirm_discard():
+            return
+        project = new_project()
+        self.doc.reset(station.apply(project) if station else project)
+        self.results = []
+        self.show_results()
+        self.fit()
+
+    def open_station_workspace(self) -> None:
+        """The station of the open antenna, or else the list."""
+        if self.station is None:
+            found = self.library().get(self.doc.project.project_meta.station_id or "")
+            if found:
+                self.edit_station(found)
+            else:
+                self.show_stations()
+        self.refresh_workspace()
+
+    def open_antenna_workspace(self) -> None:
+        edited = self.station
+        if self.leave_station() and edited is not None:
+            self._offer_station(edited.id)
+        self.refresh_workspace()
+
+    def _offer_station(self, station_id: str) -> None:
+        """The antenna must show the station just worked on, not the surroundings stored in its own file."""
+        station = self.library().get(station_id)
+        if station is None or self.doc.project.project_meta.station_id == station_id:
+            return
+        buttons = QMessageBox.StandardButton
+        answer = QMessageBox.question(
+            self, "Station", f"This antenna file has its own house and surroundings, not those of station "
+            f"'{station.name}'.\n\nUse station '{station.name}' for this antenna? Its house and surroundings "
+            "replace the ones in the file.", buttons.Yes | buttons.No, buttons.Yes)
+        if answer == buttons.Yes:
+            self.doc.adopt_station(station.apply(self.doc.project))
+            self.fit()
+
+    def station_from_project(self) -> None:
+        if self.station is not None:
+            return
+        meta = self.doc.project.project_meta
+        name, ok = QInputDialog.getText(self, "New station", "Name of the station", text=meta.station_name or "Home")
+        if ok and name.strip():
+            station = Station.from_project(self.doc.project, name.strip())
+            self.library().save(station)
+            self.doc.edit(lambda p: (setattr(p.project_meta, "station_id", station.id),
+                                     setattr(p.project_meta, "station_name", station.name)))

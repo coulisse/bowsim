@@ -1,0 +1,1115 @@
+"""BowSim main window: one workspace with tree, 3D and 2D views, properties and results."""
+
+from __future__ import annotations
+
+import itertools
+import sys
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QColor, QImage, QKeySequence
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDockWidget,
+    QDoubleSpinBox,
+    QFileDialog,
+    QGridLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QToolBar,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from bowsim.antenna import mechanics
+from bowsim.core_em.deck import read_deck, write_deck
+from bowsim.core_em.engine import EngineError, Nec2ppEngine
+from bowsim.core_em.export import export_all
+from bowsim.core_em.mesher import mesh
+from bowsim.core_em.validator import check_project
+from bowsim.gui import dialogs, environment
+from bowsim.gui import items as scene
+from bowsim.gui.building_editor import BuildingEditor
+from bowsim.gui.canvas import Canvas
+from bowsim.gui.document import LAYERS, Document
+from bowsim.gui.forms import ModelForm, ground_picker
+from bowsim.gui.mappicker import PositionPicker
+from bowsim.gui.plots import LineChart, PatternChart
+from bowsim.gui.tiles import TileSource
+from bowsim.gui.view3d import View3D
+from bowsim.gui.worker import Simulation
+from bowsim.gui.workspace import ANTENNA_LAYERS, STATION_LAYERS, Workspaces
+from bowsim.schema.footprint import mark_house
+from bowsim.schema.models import AntennaLine, Source, Tap, load_project
+from bowsim.terrain_gis import enu
+from bowsim.terrain_gis.dem import ATTRIBUTION as DEM_CREDIT
+from bowsim.terrain_gis.dem import Dem
+from bowsim.terrain_gis.osm import ATTRIBUTION as OSM_CREDIT
+from bowsim.terrain_gis.osm import merge
+
+TOOLS = [  # id, menu text, hint
+    ("origin", "Set station on map", "Click the place on the map where the station reference point is"),
+    ("select", "Select / drag", "Click to select, drag handles to reshape, Ctrl adds to the selection"),
+    ("measure", "Measure", "Click two points"),
+    ("building", "Building", "Click the corners; Enter, double-click or right-click to close and extrude"),
+    ("pv", "PV panel", "Select a building first, click the corners, press Enter"),
+    ("downpipe", "Downpipe", "Select a building first, click its position"),
+    ("tree", "Tree", "Click the position"),
+    ("pole", "Metal pole", "Click the position"),
+    ("overhead_line", "Overhead line", "Click the points, press Enter"),
+    ("anchor", "Anchor point", "Click the position (height = working height)"),
+    ("box", "Forbidden volume", "Click two opposite corners"),
+    ("shack", "Shack", "Click the position"),
+    ("cable", "Cable route", "Click from the shack to the feedpoint, press Enter"),
+    ("wire", "Antenna wire", "Click start and end; snapping to a node or anchor connects to it"),
+    ("feed", "Feedpoint", "Click on a conductor"),
+    ("coil", "Coil", "Click on a conductor"),
+    ("trap", "Trap", "Click on a conductor"),
+    ("resistor", "Resistor", "Click on a conductor"),
+    ("source", "Extra source", "Click on a conductor"),
+    ("stub", "Stub", "Click on a conductor"),
+    ("choke", "Choke", "Click on the cable"),
+    ("radial", "Ground radial", "Click where the radial ends; it starts at the shack end of the cable"),
+]
+
+SETTINGS_NODES = [("meta", "Project"), ("ground", "Ground"), ("station", "Station, ATU and ground system"),
+                  ("cable", "Coaxial cable"), ("feed", "Feed, balun/unun and matching line")]
+
+
+class MainWindow(Workspaces, QMainWindow):
+    def __init__(self, document: Document | None = None) -> None:
+        super().__init__()
+        self.doc = document or Document()
+        self.tool = "select"
+        self.results: list = []
+        self.pinned: list = []
+        self.result_revision = -1
+        self.issues: list = []
+        self.mechanics = None
+        self.worker: Simulation | None = None
+        self.band_limits = dict(dialogs.BAND_LIMITS)
+        self.settings = QSettings("BowSim", "BowSim")
+        self.tiles: TileSource | None = None
+        self.download: environment.Download | None = None
+        self._dem: tuple | None = None
+        self.resize(1500, 950)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.layers = QWidget()
+        grid = QGridLayout(self.layers)
+        self.layer_boxes = {}
+        for row, layer in enumerate(LAYERS):
+            show, lock = QCheckBox(layer.capitalize()), QCheckBox("Lock")
+            show.setChecked(True)
+            show.toggled.connect(lambda v, n=layer: self.doc.set_layer(n, visible=v))
+            lock.toggled.connect(lambda v, n=layer: self.doc.set_layer(n, locked=v))
+            grid.addWidget(show, row, 0)
+            grid.addWidget(lock, row, 1)
+            self.layer_boxes[layer] = (show, lock)
+        self.properties = QScrollArea()
+        self.properties.setWidgetResizable(True)
+
+        self.view3d = View3D(self.doc, self)
+        self.views = {name: Canvas(self.doc, self, name) for name in ("plan", "front", "side")}
+        elevations = QTabWidget()
+        elevations.addTab(self.views["front"], "Front elevation")
+        elevations.addTab(self.views["side"], "Side elevation")
+        two_d = QSplitter(Qt.Orientation.Vertical)
+        two_d.addWidget(self.views["plan"])
+        two_d.addWidget(elevations)
+        two_d.setSizes([420, 250])
+        top = QSplitter(Qt.Orientation.Horizontal)
+        top.addWidget(two_d)
+        top.addWidget(self.view3d)
+        two_d.setMinimumWidth(420)
+        top.setSizes([620, 480])
+
+        self.result_tabs = QTabWidget()
+        self.summary = QTableWidget()
+        self.patterns = PatternChart(self)
+        self.charts = {k: LineChart(self, k) for k in ("swr", "rx", "losses", "currents", "terrain")}
+        self.report = QListWidget()
+        self.problems = QListWidget()
+        for widget, title in ((self.summary, "Summary"), (self.patterns, "Patterns"), (self.charts["swr"], "SWR"),
+                              (self.charts["rx"], "R / X"), (self.charts["losses"], "Losses"),
+                              (self.charts["currents"], "Currents"), (self.charts["terrain"], "Terrain profile"),
+                              (self.report, "Objects and assumptions"),
+                              (self.problems, "Model checks")):
+            self.result_tabs.addTab(widget, title)
+        self.stale = QLabel("The model changed after this simulation: the results are STALE.")
+        self.stale.setStyleSheet("background:#ffcc80; color:black; padding:4px; font-weight:bold")
+        self.frequency = dialogs.QComboBox()
+        self.frequency.currentIndexChanged.connect(lambda _: self.show_results(keep_frequency=True))
+        results = self.results_panel = QWidget()
+        layout = QVBoxLayout(results)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.stale)
+        layout.addWidget(self.frequency)
+        layout.addWidget(self.result_tabs)
+
+        centre = QSplitter(Qt.Orientation.Vertical)
+        centre.addWidget(top)
+        centre.addWidget(results)
+        centre.setSizes([430, 440])
+        self.tree.setMaximumWidth(230)
+        self.layers.setMaximumHeight(230)
+        self.setCentralWidget(centre)
+        for title, widget, area in (("Project", self.tree, Qt.DockWidgetArea.LeftDockWidgetArea),
+                                    ("Layers", self.layers, Qt.DockWidgetArea.LeftDockWidgetArea),
+                                    ("Properties", self.properties, Qt.DockWidgetArea.RightDockWidgetArea)):
+            dock = QDockWidget(title, self)
+            dock.setWidget(widget)
+            self.addDockWidget(area, dock)
+        self.properties.setMinimumWidth(260)
+        self.properties.setMaximumWidth(380)
+
+        self.progress = QProgressBar()
+        self.progress.setMaximumWidth(220)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self.cancel_simulation)
+        self.cursor_label = QLabel()
+        self.env_label = QLabel()  # permanent: temporary messages must not hide what was downloaded
+        self.download_bar = QProgressBar()
+        self.download_bar.setRange(0, 0)  # busy: the servers do not announce a size
+        self.download_bar.setMaximumWidth(100)
+        self.download_bar.hide()
+        for widget in (self.env_label, self.download_bar, self.cursor_label, self.progress, self.cancel_button):
+            self.statusBar().addPermanentWidget(widget)
+        self.progress.hide()
+        self.cancel_button.hide()
+        self.workspace_label = QLabel()
+        self._actions()
+
+        self.check_timer = QTimer(self)
+        self.check_timer.setSingleShot(True)
+        self.check_timer.setInterval(150)
+        self.check_timer.timeout.connect(self.check_model)
+        self.tree.itemSelectionChanged.connect(self._tree_selected)
+        for canvas in self.views.values():
+            canvas.cursor_moved.connect(self.cursor_label.setText)
+        self.doc.changed.connect(self._changed)
+        self.doc.selection_changed.connect(self._selection_changed)
+        self.doc.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
+        self.doc.changed.connect(self.update_environment_status)
+        self.patterns.angles_changed.connect(self.view3d.refresh)
+        self.patterns.angles_changed.connect(self.charts["terrain"].refresh)
+        self._changed()
+        self._selection_changed()
+        self.check_model()
+        self.show_results()
+
+    # --- actions ----------------------------------------------------------
+    def _action(self, menu, text, slot, shortcut=None, toolbar=None) -> QAction:
+        action = QAction(text, self)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+        action.triggered.connect(lambda _=False: slot())
+        menu.addAction(action)
+        if toolbar:
+            toolbar.addAction(action)
+        return action
+
+    def _actions(self) -> None:
+        bar = QToolBar("Main")
+        self.addToolBar(bar)
+        menu = self.menuBar()
+        file = menu.addMenu("&File")
+        self._action(file, "New", self.new, "Ctrl+N", bar)
+        self._action(file, "Open…", self.open, "Ctrl+O", bar)
+        self._action(file, "Save", self.save, "Ctrl+S", bar)
+        antenna_files = [self._action(file, "Save as…", lambda: self.save(True))]
+        file.addSeparator()
+        antenna_files.append(self._action(file, "Import .nec antenna…", self.import_nec))
+        antenna_files.append(self._action(file, "Export .nec…", self.export_nec))
+        antenna_files.append(self._action(file, "Export results (CSV, JSON, PNG, HTML)…", self.export_results))
+        file.addSeparator()
+        self._action(file, "Quit", self.close, "Ctrl+Q")
+        edit = menu.addMenu("&Edit")
+        self._action(edit, "Undo", self.doc.undo, "Ctrl+Z", bar)
+        self._action(edit, "Redo", self.doc.redo, "Ctrl+Shift+Z", bar)
+        self._action(edit, "Delete", self.delete_selection, "Delete", bar)
+        self._action(edit, "Move / rotate / copy…", self.transform, "Ctrl+M", bar)
+        draw = menu.addMenu("&Draw")
+        tool_bar = QToolBar("Draw")
+        self.addToolBarBreak()
+        self.addToolBar(tool_bar)
+        group = QActionGroup(self)
+        self.tool_actions = {}
+        for tool, text, hint in TOOLS:
+            if tool == "wire":  # second row: antenna and feed-line tools
+                tool_bar = self.antenna_tool_bar = QToolBar("Draw antenna")
+                self.addToolBarBreak()
+                self.addToolBar(tool_bar)
+            action = self._action(draw, text, lambda t=tool: self.set_tool(t), "Esc" if tool == "select" else None,
+                                  tool_bar)
+            action.setCheckable(True)
+            action.setStatusTip(hint)
+            action.setToolTip(f"{text}: {hint}")
+            group.addAction(action)
+            self.tool_actions[tool] = action
+        self.tool_actions["select"].setChecked(True)
+        stations = menu.addMenu("S&tation")
+        space = QToolBar("Workspace", self)  # insertToolBar does not take ownership
+        self.insertToolBar(bar, space)
+        self.insertToolBarBreak(bar)
+        workspaces = QActionGroup(self)
+        self.station_action = self._action(stations, "Station workspace", self.open_station_workspace, toolbar=space)
+        self.antenna_action = self._action(stations, "Antenna workspace", self.open_antenna_workspace, toolbar=space)
+        for action in (self.station_action, self.antenna_action):
+            action.setCheckable(True)
+            workspaces.addAction(action)
+        space.addWidget(self.workspace_label)
+        stations.addSeparator()
+        self._action(stations, "My stations…", self.show_stations, toolbar=space)
+        self.save_station_action = self._action(stations, "Save station", self.save_station, toolbar=space)
+        self._action(stations, "Create station from this antenna file…", self.station_from_project)
+        env = menu.addMenu("En&vironment")
+        buildings = [self._action(env, "Edit building…", self.edit_building, "Ctrl+E", space),
+                     self._action(env, "New building…", self.new_building, toolbar=space),
+                     self._action(env, "This is my house / not my house", self.toggle_house)]
+        env.addSeparator()
+        self.station_only_actions = [*buildings,
+            self._action(env, "Station position…", self.position_dialog, toolbar=bar),
+            self._action(env, "Download terrain and buildings…", self.download_dialog, toolbar=bar),
+            self._action(env, "Load elevation GeoTIFF…", self.load_geotiff),
+            self._action(env, "Remove elevation data", lambda: self.doc.edit(
+                lambda p: setattr(p.environment, "dem_geotiff_path", None)))]
+        self.map_action = self._action(env, "Map background (OpenStreetMap, online)", self.toggle_map, toolbar=bar)
+        self.map_action.setCheckable(True)
+        self._action(env, "Data sources and attribution", lambda: QMessageBox.information(
+            self, "Attribution", f"{OSM_CREDIT}\n\n{DEM_CREDIT}"))
+        antenna = menu.addMenu("&Antenna")
+        self.antenna_only_actions = [
+            self._action(antenna, "Insert template…", self.insert_template, "Ctrl+T", bar), *antenna_files]
+        view = menu.addMenu("&View")
+        self._action(view, "Fit all", self.fit, "Ctrl+0", bar)
+        self._action(view, "Load background image…", self.load_background)
+        self._action(view, "Remove background image", lambda: self._background(None))
+        run = menu.addMenu("&Simulation")
+        self.antenna_only_actions.append(self._action(run, "Simulate…", self.simulate_dialog, "F5", bar))
+        self._action(run, "Cancel", self.cancel_simulation)
+        self._action(run, "NEC-2 solver location…", self.choose_solver)
+
+        precision = QToolBar("Precision")
+        self.addToolBarBreak()
+        self.addToolBar(precision)
+        self.snap_box = QCheckBox("Snap")
+        self.snap_box.setChecked(True)
+        self.grid_box, self.height_box = QDoubleSpinBox(), QDoubleSpinBox()
+        self.grid_box.setRange(0.01, 10)
+        self.grid_box.setValue(0.5)
+        self.height_box.setRange(0, 500)
+        self.height_box.setValue(8.0)
+        self.entry = QLineEdit()
+        self.entry.setPlaceholderText("x,y[,z]  or  @length<azimuth[,dz]")
+        self.entry.setMaximumWidth(230)
+        self.entry.returnPressed.connect(self.numeric_entry)
+        self.grid_box.valueChanged.connect(lambda _: [v.update() for v in self.views.values()])
+        for widget in (self.snap_box, QLabel(" Grid (m) "), self.grid_box, QLabel(" Working height (m) "),
+                       self.height_box, QLabel(" Enter point "), self.entry):
+            precision.addWidget(widget)
+
+    # --- environment ------------------------------------------------------
+    def _tile_source(self) -> TileSource:
+        if self.tiles is None:
+            self.tiles = TileSource()
+            self.tiles.arrived.connect(self._tile_arrived)
+            self.tiles.requested.connect(self.update_environment_status, Qt.ConnectionType.QueuedConnection)
+        return self.tiles
+
+    def map_source(self) -> TileSource | None:
+        return self.tiles if self.map_action.isChecked() else None
+
+    def toggle_map(self) -> None:
+        if self.map_action.isChecked():
+            if self.doc.project.project_meta.origin_wgs84 is None and not self.position_dialog():
+                self.map_action.setChecked(False)
+            else:
+                self._tile_source()
+            if self.tiles:
+                self.tiles.failed.clear()
+        for canvas in self.views.values():
+            canvas.update()
+        self.view3d.refresh()
+        self.update_environment_status()
+
+    def update_environment_status(self) -> None:
+        env = self.doc.project.environment
+        if self.download and self.download.isRunning():
+            self.env_label.setText("Downloading elevation/buildings…")
+            self.download_bar.show()
+            return
+        self.download_bar.hide()
+        imported = sum(b.source == "openstreetmap" for b in env.buildings)
+        parts = [f"Elevation: {'loaded' if env.dem_geotiff_path else 'none'}", f"OSM buildings: {imported}"]
+        source = self.map_source()
+        if source:
+            parts.append(source.status())
+        self.env_label.setText(" | ".join(parts))
+        self.env_label.setToolTip(env.dem_geotiff_path or "")
+
+    def _tile_arrived(self) -> None:
+        self.update_environment_status()
+        self.views["plan"].update()
+        if not self.tiles.pending:
+            self.view3d.refresh()
+
+    def dem(self) -> Dem | None:
+        path = self.doc.project.environment.dem_geotiff_path
+        origin = self.doc.project.project_meta.origin_wgs84
+        if not path or origin is None:
+            return None
+        key = (path, origin.lat, origin.lon)
+        if not self._dem or self._dem[0] != key:
+            try:
+                self._dem = (key, Dem(path, origin.lat, origin.lon))
+            except Exception as error:  # unreadable or foreign raster
+                self._dem = (key, None)
+                self.doc.message.emit(f"Elevation data: {error}")
+        return self._dem[1]
+
+    def position_dialog(self) -> bool:
+        origin = self.doc.project.project_meta.origin_wgs84
+        dialog = PositionPicker(self, self._tile_source(), (origin.lat, origin.lon) if origin else None)
+        if not dialog.exec():
+            return False
+        lat, lon = dialog.position()
+        if not self.doc.edit(lambda p: environment.set_origin(p, lat, lon)):
+            return False
+        if self.station is not None and not self.doc.project.environment.dem_geotiff_path:
+            self.map_action.setChecked(True)
+            self.toggle_map()
+            QTimer.singleShot(0, self.download_dialog)
+        return True
+
+    def download_dialog(self) -> None:
+        if self.doc.project.project_meta.origin_wgs84 is None and not self.position_dialog():
+            return
+        dialog = environment.DownloadDialog(self)
+        if dialog.exec():
+            self.start_download(dialog.terrain_km.value() if dialog.terrain.isChecked() else None,
+                                dialog.radius.value() if dialog.buildings.isChecked() else None)
+
+    def start_download(self, terrain_km: float | None, radius_m: float | None) -> None:
+        if self.download and self.download.isRunning():
+            self.doc.message.emit("A download is already running")
+            return
+        origin = self.doc.project.project_meta.origin_wgs84
+        self.download = environment.Download(origin.lat, origin.lon, terrain_km, radius_m)
+        place = (origin.lat, origin.lon)
+        self.download.succeeded.connect(lambda path, buildings: self._downloaded(place, path, buildings))
+        self.download.failed.connect(lambda m: QMessageBox.warning(self, "Download", m))
+        self.download.finished.connect(self.update_environment_status)
+        self.download.start()
+        self.update_environment_status()
+
+    def _downloaded(self, place, path, buildings) -> None:
+        origin = self.doc.project.project_meta.origin_wgs84
+        if origin is None or (origin.lat, origin.lon) != place:
+            self.doc.message.emit("The station moved during the download: the data was discarded")
+            return
+
+        def apply(project):
+            if path:
+                project.environment.dem_geotiff_path = path
+            if buildings is not None:
+                project.environment.buildings = merge(project.environment.buildings, buildings)
+                mark_house(project.environment.buildings)
+
+        self.doc.edit(apply)
+        guessed = sum("height" in b.estimated for b in buildings or [])
+        self.statusBar().showMessage(
+            f"Terrain {'loaded' if path else 'not loaded'}; {len(buildings or [])} buildings from "
+            f"OpenStreetMap, {guessed} with ESTIMATED height. {OSM_CREDIT}", 15000)
+
+    def load_geotiff(self) -> None:
+        if self.doc.project.project_meta.origin_wgs84 is None and not self.position_dialog():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Elevation data", "", "GeoTIFF (*.tif *.tiff)")
+        if path:
+            self.set_elevation_file(path)
+
+    def set_elevation_file(self, path: str) -> None:
+        origin = self.doc.project.project_meta.origin_wgs84
+        try:
+            Dem(path, origin.lat, origin.lon)
+        except Exception as error:
+            QMessageBox.warning(self, "Elevation data", str(error))
+            return
+        self.doc.edit(lambda p: setattr(p.environment, "dem_geotiff_path", path))
+
+    def set_origin_from_map(self, x: float, y: float) -> None:
+        origin = self.doc.project.project_meta.origin_wgs84
+        if origin is None:
+            self.position_dialog()
+            return
+        lat, lon = enu.to_latlon(origin.lat, origin.lon, x, y)
+        if self.doc.edit(lambda p: environment.set_origin(p, round(float(lat), 6), round(float(lon), 6))):
+            self.views["plan"].centre = np.array([0.0, 0.0])  # the clicked place is the new origin
+            self.set_tool("select")
+            house = any(b.is_host for b in self.doc.project.environment.buildings)
+            self.doc.message.emit("Station moved" + (" onto your house" if house else
+                                  ": no building under this point, draw it with New building"))
+
+    # --- canvas interface -------------------------------------------------
+    def snapping(self) -> bool:
+        return self.snap_box.isChecked()
+
+    def grid_step(self) -> float:
+        return self.grid_box.value()
+
+    def work_height(self) -> float:
+        return 0.0 if self.tool in ("building", "tree", "pole", "downpipe", "box", "radial") \
+            else self.height_box.value()
+
+    def set_tool(self, tool: str) -> None:
+        for canvas in self.views.values():
+            canvas.cancel()
+        self.tool = tool
+        self.tool_actions[tool].setChecked(True)
+        self.statusBar().showMessage(next(h for t, _, h in TOOLS if t == tool))
+
+    def _ask(self, title: str, value: float) -> float | None:
+        number, ok = QInputDialog.getDouble(self, title, title, value, -1000, 1000, 2)
+        return number if ok else None
+
+    def _edit_and_select(self, make) -> None:
+        created = []
+        if self.doc.edit(lambda p: created.append(make(p))) and created:
+            self.doc.select(created[0])
+
+    def click(self, canvas: Canvas, point: np.ndarray, anchor: str | None, pos=None) -> None:
+        tool = self.tool
+        xyz = tuple(round(float(v), 3) for v in point)
+        if tool == "origin":
+            if canvas.projection == "plan":
+                self.set_origin_from_map(float(point[0]), float(point[1]))
+            else:
+                self.doc.message.emit("Click on the plan view")
+        elif tool in ("tree", "pole", "anchor"):
+            make = scene.add_anchor if tool == "anchor" else None
+            self._edit_and_select(lambda p: make(p, xyz) if make else
+                                  scene.add_obstacle(p, tool, [(xyz[0], xyz[1], 0.0)]))
+        elif tool == "shack":
+            self.doc.edit(lambda p: setattr(p.rf_station, "shack_xyz", xyz))
+        elif tool == "radial":
+            self._edit_and_select(lambda p: scene.add_radial(p, xyz))
+        elif tool == "downpipe":
+            building = self._selected_building()
+            if building:
+                self.doc.edit(lambda p: scene.model_of(p, building).downpipes_xy.append(xyz[:2]))
+        elif tool in ("feed", "coil", "trap", "resistor", "source", "stub", "choke"):
+            self._place_on_wire(canvas, tool, point, pos)
+        else:  # multi-click tools
+            canvas.points.append(np.array(xyz))
+            canvas.anchors_hit.append(anchor)
+            if tool in ("measure", "wire", "box") and len(canvas.points) == 2:
+                self.finish(canvas)
+
+    def _place_on_wire(self, canvas, tool, point, pos) -> None:
+        wanted = "cable" if tool == "choke" else "conductor"
+        item = None
+        if pos is not None:
+            hidden = self.doc.hidden
+            others = {l for l in LAYERS if l != scene.LAYER_OF[wanted]}
+            self.doc.hidden = hidden | others
+            item = canvas.pick(pos)[0]
+            self.doc.hidden = hidden
+        if item is None or item.ref[0] not in (wanted, "node", "feed", "load", "choke", "source"):
+            # Fall back to the nearest wire to the given point.
+            candidates = [i for i in scene.items(self.doc.project) if i.ref[0] == wanted]
+            item = min(candidates, key=lambda i: _distance(point, i.points), default=None)
+        elif item.ref[0] != wanted:
+            candidates = [i for i in scene.items(self.doc.project) if i.ref[0] == wanted]
+            item = min(candidates, key=lambda i: _distance(point, i.points), default=None)
+        if item is None:
+            self.doc.message.emit("There is nothing to attach to: draw the wire or cable first")
+            return
+        if tool == "choke":
+            self._edit_and_select(lambda p: scene.add_choke(p, point))
+            return
+        a, b = item.points
+        h, v = {"plan": (0, 1), "front": (0, 2), "side": (1, 2)}[canvas.projection]
+        d = (b - a)[[h, v]]
+        t = float(np.clip((point - a)[[h, v]] @ d / max(d @ d, 1e-9), 0, 1))
+        conductor = item.ref[1]
+        tap = Tap(conductor_id=conductor, position_norm=round(t, 3))
+
+        def make(p):
+            if tool == "feed":
+                p.antenna.feed.conductor_id, p.antenna.feed.position_norm = conductor, round(t, 3)
+                return ("feed", 0)
+            if tool == "source":
+                p.antenna.sources.append(Source(at=tap))
+                return ("source", len(p.antenna.sources) - 1)
+            if tool == "stub":
+                name = scene.next_id("stub_", [l.id for l in p.antenna.lines])
+                p.antenna.lines.append(AntennaLine(id=name, z0_ohm=450, length_m=5.0, start=tap))
+                return ("line", len(p.antenna.lines) - 1)
+            return scene.add_load(p, tool, conductor, t)
+
+        self._edit_and_select(make)
+
+    # --- buildings --------------------------------------------------------
+    def _station_data_locked(self) -> bool:
+        if self.station is None and self.doc.project.project_meta.station_id:
+            self.doc.message.emit("This belongs to the station: edit it in the Station workspace")
+            return True
+        return False
+
+    def _editor(self, identifier: str) -> BuildingEditor:
+        return BuildingEditor(self, identifier)
+
+    def edit_building(self, identifier: str | None = None) -> None:
+        """Open the editor on the given building, else on the selected one, else on the user's house."""
+        if self._station_data_locked():
+            return
+        buildings = self.doc.project.environment.buildings
+        identifier = identifier or next((r[1] for r in self.doc.selection if r[0] == "building"), None) \
+            or next((b.id for b in buildings if b.is_host), None)
+        if identifier is None:
+            self.doc.message.emit("Select a building first, or use New building")
+            return
+        self._editor(identifier).exec()
+
+    def new_building(self) -> None:
+        if not self._station_data_locked():
+            editor = self._editor("")
+            editor.new_building()
+            editor.exec()
+
+    def toggle_house(self, identifier: str | None = None) -> None:
+        identifier = identifier or next((r[1] for r in self.doc.selection if r[0] == "building"), None)
+        if identifier is None:
+            self.doc.message.emit("Select a building first")
+            return
+
+        def apply(project):
+            b = scene.model_of(project, ("building", identifier))
+            b.is_host = not b.is_host
+
+        self.doc.edit(apply)
+
+    def building_menu(self, identifier: str) -> QMenu:
+        menu = QMenu(self)
+        house = scene.model_of(self.doc.project, ("building", identifier)).is_host
+        menu.addAction("Edit building…").triggered.connect(lambda _=False: self.edit_building(identifier))
+        menu.addAction("Not my house" if house else "This is my house").triggered.connect(
+            lambda _=False: self.toggle_house(identifier))
+        return menu
+
+    def _selected_building(self):
+        ref = next((r for r in self.doc.selection if r[0] == "building"), None)
+        if ref is None:
+            self.doc.message.emit("Select a building first")
+        return ref
+
+    def finish(self, canvas: Canvas) -> None:
+        tool, points, anchors = self.tool, canvas.points, canvas.anchors_hit
+        canvas.points, canvas.anchors_hit = [], []
+        # A double-click also delivers two presses at the same place.
+        keep = [i for i, p in enumerate(points) if i == 0 or np.linalg.norm(p - points[i - 1]) > 1e-6]
+        points, anchors = [points[i] for i in keep], [anchors[i] for i in keep]
+        xyz = [tuple(round(float(v), 3) for v in p) for p in points]
+        if tool == "measure" and len(points) == 2:
+            d = points[1] - points[0]
+            self.doc.message.emit(f"Distance {np.linalg.norm(d):.3f} m (horizontal {np.hypot(*d[:2]):.3f} m, "
+                                  f"height {d[2]:+.3f} m, azimuth {np.degrees(np.arctan2(d[0], d[1])) % 360:.1f}°)")
+        elif tool == "building" and len(points) >= 3:
+            eave = self._ask("Eave height (m)", 6.0)
+            if eave is not None:
+                self._edit_and_select(lambda p: scene.add_building(p, [q[:2] for q in xyz], eave))
+        elif tool == "pv" and len(points) >= 3 and (building := self._selected_building()):
+            z = self._ask("Height of the PV panel (m)", scene.model_of(self.doc.project, building).eave_height_m + 0.3)
+            if z is not None:
+                self.doc.edit(lambda p: scene.model_of(p, building).roof.pv_polygons_3d.append(
+                    [(q[0], q[1], z) for q in xyz]))
+        elif tool == "box" and len(points) == 2:
+            low = self._ask("Bottom of the volume (m)", 0.0)
+            high = None if low is None else self._ask("Top of the volume (m)", 5.0)
+            if high is not None:
+                self._edit_and_select(lambda p: scene.add_box(p, xyz[0], xyz[1], low, high))
+        elif tool == "overhead_line" and len(points) >= 2:
+            self._edit_and_select(lambda p: scene.add_obstacle(p, tool, xyz))
+        elif tool == "cable" and len(points) >= 2:
+            self._edit_and_select(lambda p: scene.set_cable(p, xyz))
+        elif tool == "wire" and len(points) >= 2:
+            self._edit_and_select(lambda p: scene.add_wire(p, list(zip(xyz[:2], anchors[:2]))))
+        canvas.update()
+
+    def numeric_entry(self) -> None:
+        """Add a point by coordinates, or relative to the last one as @length<azimuth[,dz]."""
+        canvas = next((c for c in self.views.values() if c.points), self.views["plan"])
+        text = self.entry.text().strip()
+        try:
+            if text.startswith("@"):
+                length, rest = text[1:].split("<")
+                azimuth, *dz = rest.split(",")
+                last = canvas.points[-1]
+                a = np.radians(float(azimuth))
+                point = last + [float(length) * np.sin(a), float(length) * np.cos(a), float(dz[0]) if dz else 0.0]
+            else:
+                values = [float(v) for v in text.split(",")]
+                if len(values) not in (2, 3):
+                    raise ValueError
+                point = np.array(values if len(values) == 3 else [*values, self.work_height()], float)
+        except (ValueError, IndexError):
+            self.doc.message.emit("Type x,y[,z], or @length<azimuth after a first point")
+            return
+        if self.tool == "select":
+            selected = [r for r in self.doc.selection if r[0] in ("node", "anchor", "shack")]
+            if selected:
+                self.doc.edit(lambda p: scene.set_vertex(p, selected[0], 0, point))
+        else:
+            self.click(canvas, point, None)
+            canvas.update()
+        self.entry.clear()
+
+    # --- edit commands ----------------------------------------------------
+    def delete_selection(self) -> None:
+        refs = list(self.doc.selection)
+        order = sorted(refs, key=lambda r: r[1] if isinstance(r[1], int) else 0, reverse=True)
+        if refs and self.doc.edit(lambda p: [scene.delete(p, r) for r in order]):
+            self.doc.select()
+
+    def transform(self) -> None:
+        dialog = dialogs.TransformDialog(self)
+        if dialog.exec():
+            offset = (dialog.dx.value(), dialog.dy.value(), dialog.dz.value())
+            self.doc.edit(lambda p: scene.transform(p, self.doc.selection, offset, dialog.angle.value(),
+                                                    dialog.copy.isChecked()))
+
+    def insert_template(self) -> None:
+        anchors = self.doc.project.constraints.anchors
+        dialog = dialogs.TemplateDialog(self, anchors, (0.0, 0.0, self.height_box.value()))
+        if not dialog.exec():
+            return
+        try:
+            antenna = dialog.build()
+        except ValueError as error:
+            QMessageBox.warning(self, "Template", str(error))
+            return
+        self.doc.edit(lambda p: setattr(p, "antenna", antenna))
+
+    def fit(self) -> None:
+        for canvas in self.views.values():
+            canvas.fit()
+        self.view3d.plotter.reset_camera()
+
+    def load_background(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Background image", "", "Images (*.png *.jpg *.jpeg)")
+        if not path:
+            return
+        image = QImage(path)
+        if image.isNull():
+            QMessageBox.warning(self, "Background image", "The file is not a readable image.")
+            return
+        dialog = dialogs.BackgroundDialog(self, image.width())
+        if dialog.exec():
+            self._background((image, dialog.x.value(), dialog.y.value(), dialog.width_m.value() / image.width()))
+
+    def _background(self, value) -> None:
+        self.views["plan"].background = value
+        self.views["plan"].update()
+
+    # --- files ------------------------------------------------------------
+    def _confirm_discard(self) -> bool:
+        if not self.doc.dirty:
+            return True
+        answer = QMessageBox.question(self, "Unsaved changes", "Discard the unsaved changes?")
+        return answer == QMessageBox.StandardButton.Yes
+
+    def new(self) -> None:
+        if not self.leave_station():
+            return
+        if self.library().all():
+            self.show_stations(for_new_antenna=True)
+        else:
+            self._clear_results()
+            self.new_antenna(None)
+
+    def open(self, path: str | None = None) -> None:
+        if not self.leave_station():
+            return
+        if path is None:
+            if not self._confirm_discard():
+                return
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", "", "BowSim projects (*.json)")
+        if path:
+            try:
+                project = load_project(path)
+            except (ValueError, OSError) as error:
+                QMessageBox.warning(self, "Open project", str(error))
+                return
+            self._clear_results()
+            self.doc.reset(project, path)
+            self.sync_station()
+            self.fit()
+
+    def save(self, save_as: bool = False) -> None:
+        if self.station is not None:
+            self.save_station()
+            return
+        path = self.doc.path
+        if save_as or not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Save project", "station.json", "BowSim projects (*.json)")
+        if path:
+            try:
+                self.doc.save(path)
+            except OSError as error:
+                QMessageBox.warning(self, "Save project", str(error))
+
+    def import_nec(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Import .nec", "", "NEC decks (*.nec)")
+        if not path:
+            return
+        try:
+            antenna, _, warnings = read_deck(Path(path).read_text(errors="replace"))
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, "Import .nec", str(error))
+            return
+        self.doc.edit(lambda p: setattr(p, "antenna", antenna))
+        self.fit()
+        if warnings:
+            QMessageBox.information(self, "Import .nec", "\n".join(warnings[:30]))
+
+    def export_nec(self) -> None:
+        f, ok = QInputDialog.getDouble(self, "Export .nec", "Frequency (MHz)", 14.1, 1, 30, 4)
+        if not ok:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export .nec", "model.nec", "NEC decks (*.nec)")
+        if path:
+            try:
+                model = mesh(self.doc.project, f)
+                Path(path).write_text(write_deck(model, f, self.doc.project.environment.ground_type),
+                                      encoding="ascii")
+            except (ValueError, OSError) as error:
+                QMessageBox.warning(self, "Export .nec", str(error))
+
+    def export_results(self) -> None:
+        if not self.results:
+            QMessageBox.information(self, "Export", "Run a simulation first.")
+            return
+        if self.result_revision != self.doc.revision and QMessageBox.question(
+                self, "Export", "The results are stale. Export them anyway?") != QMessageBox.StandardButton.Yes:
+            return
+        directory = QFileDialog.getExistingDirectory(self, "Export results to folder")
+        if directory:
+            export_all(directory, self.results, self.patterns.elevation.value(), self.patterns.azimuth.value())
+
+    # --- simulation -------------------------------------------------------
+    def choose_solver(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Locate the nec2++ executable")
+        if path:
+            self.settings.setValue("nec2", path)
+
+    def engine(self) -> Nec2ppEngine:
+        stored = self.settings.value("nec2")
+        return Nec2ppEngine(stored if stored and Path(stored).exists() else None)
+
+    def simulate_dialog(self) -> None:
+        dialog = dialogs.SimulateDialog(self, self.doc.project.project_meta.quality_preset, self.band_limits)
+        if not dialog.exec():
+            return
+        try:
+            frequencies = dialog.selected()
+        except ValueError as error:
+            QMessageBox.warning(self, "Simulate", str(error))
+            return
+        self.band_limits = dialog.band_limits()
+        self.start_simulation(frequencies, dialog.preset.currentText(), dialog.convergence.isChecked())
+
+    def start_simulation(self, frequencies: list[float], preset: str, convergence: bool = True) -> bool:
+        if self.worker and self.worker.isRunning():
+            self.doc.message.emit("A simulation is already running")
+            return False
+        try:
+            engine = self.engine()
+        except EngineError as error:
+            QMessageBox.warning(self, "Solver", f"{error}\nUse Simulation > NEC-2 solver location.")
+            return False
+        revision = self.doc.revision
+        self.worker = Simulation(self.doc.project.model_copy(deep=True), frequencies, preset, engine, convergence)
+        self.worker.progress.connect(lambda done, total: (self.progress.setMaximum(total),
+                                                          self.progress.setValue(done)))
+        self.worker.succeeded.connect(lambda results: self._finished(results, revision))
+        self.worker.failed.connect(self._failed)
+        self.worker.cancelled.connect(lambda: self.doc.message.emit("Simulation cancelled"))
+        self.worker.finished.connect(lambda: (self.progress.hide(), self.cancel_button.hide()))
+        self.progress.setRange(0, len(frequencies))
+        self.progress.setValue(0)
+        self.progress.show()
+        self.cancel_button.show()
+        self.worker.start()
+        return True
+
+    def cancel_simulation(self) -> None:
+        if self.worker:
+            self.worker.cancel()
+
+    def _failed(self, message: str) -> None:
+        self.doc.message.emit("Simulation failed")
+        QMessageBox.warning(self, "Simulation failed", message)
+
+    def _finished(self, results: list, revision: int) -> None:
+        self.results, self.result_revision = results, revision
+        self.frequency.blockSignals(True)
+        self.frequency.clear()
+        self.frequency.addItems([f"Results at {r.f_mhz:g} MHz" for r in results])
+        self.frequency.blockSignals(False)
+        self.show_results()
+
+    def _clear_results(self) -> None:
+        self.cancel_simulation()
+        self._finished([], -1)
+
+    def current_result(self):
+        index = self.frequency.currentIndex()
+        return self.results[index] if 0 <= index < len(self.results) else None
+
+    def pin_results(self) -> None:
+        r = self.current_result()
+        if r:
+            self.pinned.append((self.doc.project.antenna.family, r))
+            self.patterns.refresh()
+
+    def cut_angles(self) -> tuple[float, float]:
+        patterns = getattr(self, "patterns", None)
+        return (patterns.elevation.value(), patterns.azimuth.value()) if patterns else (20.0, 0.0)
+
+    def show_results(self, keep_frequency: bool = False) -> None:
+        self.stale.setVisible(bool(self.results) and self.result_revision != self.doc.revision)
+        self._summary()
+        self.patterns.refresh()
+        for chart in self.charts.values():
+            chart.refresh()
+        self.report.clear()
+        r = self.current_result()
+        if r:
+            s = r.full
+            self.report.addItems([f"INCLUDED  {i['id']}: {i['method']} ({i['parts']})" for i in s.included])
+            self.report.addItems([f"EXCLUDED  {i['id']}: {i['reason']}" for i in s.excluded])
+            self.report.addItems([f"WARNING  {w}" for w in s.warnings])
+            self.report.addItems([f"ASSUMPTION  {a}" for a in s.assumptions])
+        self.view3d.refresh()
+
+    def _summary(self) -> None:
+        rows = [("Feed impedance (Ω)", lambda s: f"{s.z_feed.real:.1f} {s.z_feed.imag:+.1f}j"),
+                ("Radio-end impedance (Ω)", lambda s: f"{s.z_shack.real:.1f} {s.z_shack.imag:+.1f}j"),
+                ("SWR at feedpoint", lambda s: f"{s.swr_feed:.2f}"),
+                ("SWR at radio end", lambda s: f"{s.swr_shack:.2f}"),
+                ("Radiation efficiency", lambda s: f"{100 * s.efficiency:.1f} % ({s.efficiency_db:.1f} dB)"),
+                ("Maximum realised gain (dBi)", lambda s: f"{s.max_gain_dbi:.2f}"),
+                ("Take-off angle (°)", lambda s: f"{s.takeoff_deg:.0f}"),
+                ("Maximum common-mode current (A)", lambda s: f"{s.max_common_mode_a:.3f}"),
+                ("Current at the shack (A)", lambda s: f"{s.shack_current_a:.3f}")]
+        self.summary.clear()
+        self.summary.setRowCount(len(rows))
+        self.summary.setColumnCount(2 * len(self.results))
+        self.summary.setVerticalHeaderLabels([name for name, _ in rows])
+        self.summary.setHorizontalHeaderLabels(
+            [f"{r.f_mhz:g} MHz\n{kind}" for r in self.results for kind in ("full", "reference")])
+        for column, r in enumerate(self.results):
+            for row, (_, value) in enumerate(rows):
+                self.summary.setItem(row, 2 * column, QTableWidgetItem(value(r.full)))
+                self.summary.setItem(row, 2 * column + 1, QTableWidgetItem(value(r.reference)))
+        self.summary.resizeColumnsToContents()
+
+    # --- live feedback ----------------------------------------------------
+    def check_model(self) -> None:
+        if self.station is not None:  # there is no antenna to check
+            self.mechanics, self.issues = None, []
+            self.problems.clear()
+            for canvas in self.views.values():
+                canvas.update()
+            self.view3d.refresh()
+            return
+        try:
+            self.mechanics = mechanics.analyse(self.doc.project)
+            self.issues = check_project(self.doc.project, 28.5 if not self.results else
+                                        max(r.f_mhz for r in self.results))
+        except ValueError as error:
+            self.issues = []
+            self.problems.clear()
+            self.problems.addItem(f"error: {error}")
+            return
+        self.problems.clear()
+        for issue in sorted(self.issues, key=lambda i: i.level):
+            self.problems.addItem(f"{issue.level}: {issue.message}")
+            if issue.level == "error":
+                self.problems.item(self.problems.count() - 1).setForeground(QColor("#d50000"))
+        errors = sum(i.level == "error" for i in self.issues)
+        self.result_tabs.setTabText(self.result_tabs.indexOf(self.problems), f"Model checks ({errors} errors)")
+        for canvas in self.views.values():
+            canvas.update()
+        self.view3d.refresh()
+
+    def problem_refs(self) -> set:
+        names = {part for i in self.issues if i.level == "error" for part in i.item.split("|")}
+        refs = set()
+        for name in names:
+            refs |= {("building", name), ("obstacle", name), ("conductor", name), ("node", name)}
+            if name in ("coax", "down_lead", "rod"):
+                refs.add(("cable", 0))
+        return refs
+
+    # --- synchronisation --------------------------------------------------
+    def _changed(self) -> None:
+        kind = "station " if self.station else ""
+        self.setWindowTitle(f"BowSim: {kind}{self.doc.project.project_meta.name}{' *' if self.doc.dirty else ''}")
+        self.refresh_workspace()
+        existing = {i.ref for i in scene.items(self.doc.project)}
+        existing |= {(k, 0) for k, _ in SETTINGS_NODES}
+        existing |= {("line", i) for i in range(len(self.doc.project.antenna.lines))}
+        self.doc.selection = [r for r in self.doc.selection if r in existing]
+        self._fill_tree()
+        self._fill_properties()
+        self.stale.setVisible(bool(self.results) and self.result_revision != self.doc.revision)
+        self.check_timer.start()
+
+    def _fill_tree(self) -> None:
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        groups: dict[str, QTreeWidgetItem] = {}
+
+        def add(group: str, text: str, ref) -> None:
+            if group not in groups:
+                groups[group] = QTreeWidgetItem(self.tree, [group])
+                groups[group].setExpanded(True)
+            node = QTreeWidgetItem(groups[group], [text])
+            node.setData(0, Qt.ItemDataRole.UserRole, ref)
+            node.setSelected(ref in self.doc.selection)
+
+        station, linked = self.station is not None, self.linked()
+        for kind, text in SETTINGS_NODES:
+            if (station and kind in ("cable", "feed")) or (linked and kind == "ground"):
+                continue
+            add("Settings", text, (kind, 0))
+        titles = {"building": "Buildings", "pv": "Buildings", "downpipe": "Buildings", "obstacle": "Obstacles",
+                  "anchor": "Anchors", "box": "Forbidden volumes", "node": "Antenna nodes",
+                  "conductor": "Conductors", "load": "Loads", "source": "Loads", "choke": "Cable",
+                  "radial": "Cable", "shack": "Station" if station else "Cable"}
+        for item in scene.items(self.doc.project):
+            layer = scene.LAYER_OF[item.ref[0]]
+            if (station and layer in ANTENNA_LAYERS) or (linked and layer in STATION_LAYERS and layer != "station"):
+                continue
+            if item.ref[0] in titles:
+                add(titles[item.ref[0]], item.label or f"{item.ref[0]} {item.ref[1]}", item.ref)
+        for i, line in enumerate([] if station else self.doc.project.antenna.lines):
+            add("Loads", line.id, ("line", i))
+        self.tree.blockSignals(False)
+
+    def _tree_selected(self) -> None:
+        refs = [n.data(0, Qt.ItemDataRole.UserRole) for n in self.tree.selectedItems()]
+        self.doc.select(*[tuple(r) if isinstance(r, list) else r for r in refs if r])
+
+    def _selection_changed(self) -> None:
+        self._fill_tree()
+        self._fill_properties()
+
+    def _references(self) -> dict[str, list[str]]:
+        p = self.doc.project
+        return {"node": [n.id for n in p.antenna.nodes], "anchor": [a.id for a in p.constraints.anchors],
+                "conductor": [c.id for c in p.antenna.conductors]}
+
+    def _fill_properties(self) -> None:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        if len(self.doc.selection) != 1:
+            layout.addWidget(QLabel("Select one object, or a settings entry in the project tree."))
+        else:
+            ref = self.doc.selection[0]
+            layout.addWidget(QLabel(f"<b>{ref[0].replace('_', ' ').capitalize()}</b>"))
+            try:
+                model = scene.model_of(self.doc.project, ref)
+            except (StopIteration, IndexError, KeyError):
+                model = None
+            if ref[0] == "cable" and model is None:
+                layout.addWidget(QLabel("No cable yet: use Draw > Cable route."))
+            elif model is not None:
+                if ref[0] == "ground":
+                    layout.addWidget(ground_picker(self._set_ground))
+                exclude = {"station": ("coax",), "antenna": ("nodes", "conductors"), "shack": ("coax", "atu",
+                           "ground_system", "tx_power_w")}.get(ref[0], ())
+                if ref[0] == "feed":
+                    exclude = ()
+                if ref[0] == "station" and self.station is not None:
+                    exclude = ("coax", "ground_system")
+                elif ref[0] == "station" and self.linked():
+                    exclude = ("coax", "shack_xyz", "tx_power_w", "atu")
+                if ref[0] == "meta" and self.linked():
+                    exclude = ("origin_wgs84",)
+                layout.addWidget(ModelForm(model, lambda n, v, r=ref: self._commit(r, n, v), self._references(),
+                                           exclude))
+        layout.addStretch(1)
+        old = self.properties.takeWidget()
+        if old:
+            old.deleteLater()  # the editor that triggered the change may still be running
+        self.properties.setWidget(panel)
+
+    def _commit(self, ref, name: str, value) -> None:
+        def mutate(project):
+            setattr(scene.model_of(project, ref), name, value() if callable(value) else value)
+
+        new_id = value if name == "id" else None
+        if self.doc.edit(mutate) and new_id:
+            self.doc.select((ref[0], new_id))
+
+    def _set_ground(self, name: str, eps_r: float, sigma: float) -> None:
+        def mutate(project):
+            g = project.environment.ground_type
+            g.name, g.eps_r, g.sigma_s_m = name, eps_r, sigma
+
+        self.doc.edit(mutate)
+
+    def closeEvent(self, event) -> None:
+        if not self.leave_station() or not self._confirm_discard():
+            event.ignore()
+            return
+        self.cancel_simulation()
+        if self.worker:
+            self.worker.wait(5000)
+        if self.download:
+            self.download.wait(100_000)
+        self.view3d.close_view()
+        event.accept()
+
+
+def _distance(point: np.ndarray, path) -> float:
+    best = np.inf
+    for a, b in itertools.pairwise(path):
+        d = b - a
+        t = np.clip((point - a) @ d / max(d @ d, 1e-9), 0, 1)
+        best = min(best, float(np.linalg.norm(a + t * d - point)))
+    return best
+
+
+def main() -> int:
+    app = QApplication.instance() or QApplication(sys.argv)
+    window = MainWindow()
+    if len(sys.argv) > 1:
+        window.open(sys.argv[1])
+    window.show()
+    QTimer.singleShot(0, window.fit)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

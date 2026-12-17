@@ -1,0 +1,404 @@
+"""3D viewport: scene, currents and radiation lobe (PyVista)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pyvista as pv
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+from pyvistaqt import QtInteractor
+
+from bowsim.gui import items as scene
+from bowsim.gui import tiles
+from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE
+from bowsim.schema.footprint import contains
+from bowsim.terrain_gis import enu
+from bowsim.terrain_gis.dem import Dem
+
+
+def building_mesh(b) -> list[tuple[pv.PolyData, str]]:
+    """(mesh, colour) for walls and roof."""
+    fp = np.array([[x, y, 0.0] for x, y in b.footprint_xy])
+    n, h = len(fp), b.eave_height_m
+    top = fp + [0, 0, h]
+    points = np.vstack((fp, top))
+    faces = []
+    for i in range(n):
+        j = (i + 1) % n
+        faces += [4, i, j, n + j, n + i]
+    out = [(pv.PolyData(points, faces=faces), MY_HOUSE if b.is_host else MATERIAL[b.wall_material])]
+    roof_colour = {"clay_tiles": "#a0462d", "tiles": "#8d4b3a", "sheet_metal": "#90a4ae", "wood": "#8d6e63",
+                   "concrete": "#9e9e9e"}[b.roof.material]
+    ridge = b.roof.ridge_height_m
+    if n == 4 and b.roof.type in ("gable", "hip") and ridge:
+        edge = fp[1] - fp[0]
+        k = 0 if (abs(edge[0]) >= abs(edge[1])) == (b.roof.ridge_axis == "X") else 1
+        q = [top[(k + i) % 4] for i in range(4)]
+        r0, r1 = (q[0] + q[3]) / 2, (q[1] + q[2]) / 2
+        r0[2] = r1[2] = ridge
+        if b.roof.type == "hip":
+            r0, r1 = r0 + (r1 - r0) * 0.25, r1 + (r0 - r1) * 0.25
+        pts = np.array([*q, r0, r1])
+        out.append((pv.PolyData(pts, faces=[4, 0, 1, 5, 4, 4, 3, 2, 5, 4, 3, 0, 3, 4, 3, 1, 2, 5]), roof_colour))
+    elif n == 4 and b.roof.type == "shed" and ridge:
+        pts = top.copy()
+        pts[2:, 2] = ridge
+        out.append((pv.PolyData(pts, faces=[4, 0, 1, 2, 3]), roof_colour))
+    else:
+        out.append((pv.PolyData(top, faces=[n, *range(n)]), roof_colour))
+    return out
+
+
+def terrain_mesh(dem: Dem, half: float, cells: int = 100) -> pv.StructuredGrid:
+    x, y = np.meshgrid(np.linspace(-half, half, cells + 1), np.linspace(-half, half, cells + 1))
+    return pv.StructuredGrid(x, y, dem.height(x, y) - 0.05)
+
+
+def map_texture(source, origin, mesh: pv.DataSet, bounds: tuple[float, float, float, float], mpp: float):
+    """Map tiles for ``mesh`` over (x0, x1, y0, y1) at about ``mpp`` metres per pixel.
+
+    Sets the mesh texture coordinates. Tiles still downloading are left grey; None if none has arrived.
+    """
+    x_min, x_max, y_min, y_max = bounds
+    zoom = tiles.zoom_for(mpp, origin.lat)
+    lat, lon = enu.to_latlon(origin.lat, origin.lon, np.array([x_min, x_max]), np.array([y_max, y_min]))
+    x0, y0 = (int(v) for v in tiles.tile_of(lat[0], lon[0], zoom))
+    x1, y1 = (int(v) for v in tiles.tile_of(lat[1], lon[1], zoom))
+    images = {(x, y): source.get(zoom, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+    if all(i is None for i in images.values()):
+        return None
+    canvas = QImage(256 * (x1 - x0 + 1), 256 * (y1 - y0 + 1), QImage.Format.Format_RGB888)
+    canvas.fill(QColor("#d8d8d8"))
+    painter = QPainter(canvas)
+    for (x, y), image in images.items():
+        if image is not None:
+            painter.drawImage(256 * (x - x0), 256 * (y - y0), image)
+    painter.end()
+    lats, lons = enu.to_latlon(origin.lat, origin.lon, mesh.points[:, 0], mesh.points[:, 1])
+    uv = np.array([tiles.tile_of(a, b, zoom) for a, b in zip(lats, lons, strict=True)])
+    mesh.active_texture_coordinates = np.column_stack(((uv[:, 0] - x0) / (x1 - x0 + 1),
+                                                       1 - (uv[:, 1] - y0) / (y1 - y0 + 1)))
+    pixels = np.frombuffer(canvas.constBits(), np.uint8).reshape(canvas.height(), canvas.bytesPerLine())
+    texture = pv.Texture(pixels[:, : canvas.width() * 3].reshape(canvas.height(), canvas.width(), 3).copy())
+    texture.interpolate = True
+    return texture
+
+
+def lobe_mesh(pattern: np.ndarray, column: int, centre, size: float, floor_db: float = 30.0,
+              difference: bool = False) -> pv.StructuredGrid:
+    """Lobe surface; radius proportional to dB above (max - floor), or |difference|."""
+    az, el = np.unique(pattern[:, 0]), np.unique(pattern[:, 1])
+    table = np.full((len(el), len(az)), np.nan)
+    table[np.searchsorted(el, pattern[:, 1]), np.searchsorted(az, pattern[:, 0])] = pattern[:, column]
+    table = np.column_stack((table, table[:, 0]))
+    a, e = np.meshgrid(np.radians(np.append(az, az[0])), np.radians(el))
+    if difference:
+        radius = np.full(table.shape, size * 0.7)
+    else:
+        top = table.max()
+        radius = size * np.clip(table - (top - floor_db), 0, None) / floor_db
+    grid = pv.StructuredGrid(centre[0] + radius * np.cos(e) * np.sin(a), centre[1] + radius * np.cos(e) * np.cos(a),
+                             centre[2] + radius * np.sin(e))
+    grid["dB" if difference else "dBi"] = table.ravel(order="F")
+    return grid
+
+
+class View3D(QWidget):
+    def __init__(self, document, window) -> None:
+        super().__init__()
+        self.doc, self.window_ = document, window
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        bar = QHBoxLayout()
+        self.mode = QComboBox()
+        self.mode.addItems(["Full scenario", "Reference", "Difference"])
+        self.show_lobe = QCheckBox("Lobe")
+        self.show_lobe.setChecked(True)
+        self.opacity, self.size = QSlider(Qt.Orientation.Horizontal), QSlider(Qt.Orientation.Horizontal)
+        self.opacity.setRange(5, 100)
+        self.opacity.setValue(45)
+        self.size.setRange(2, 60)
+        self.size.setValue(12)
+        for slider in (self.opacity, self.size):
+            slider.setMinimumWidth(70)
+        self.cuts = QCheckBox("Cut planes")
+        self.cuts.setChecked(True)
+        self.extent = QComboBox()
+        for text, half in (("Ground: near", 0.0), ("Ground: 1 km", 1000.0), ("Ground: 3 km", 3000.0),
+                           ("Ground: 6 km", 6000.0), ("Ground: 15 km", 15000.0)):
+            self.extent.addItem(text, half)
+        self.extent.currentIndexChanged.connect(self._extent_changed)
+        for widget in (self.mode, self.show_lobe, QLabel("Opacity"), self.opacity, QLabel("Scale"), self.size,
+                       self.cuts):
+            bar.addWidget(widget)
+        camera = QHBoxLayout()
+        camera.addWidget(self.extent)
+        camera.addStretch(1)
+        for name, view in (("Top", "xy"), ("Front", "xz"), ("Side", "yz"), ("3D", "iso")):
+            button = QPushButton(name)
+            button.setMaximumWidth(50)
+            button.clicked.connect(lambda _=False, v=view: self.set_view(v))
+            camera.addWidget(button)
+        layout.addLayout(bar)
+        layout.addLayout(camera)
+        self.plotter = QtInteractor(self)
+        layout.addWidget(self.plotter, 1)
+        self.plotter.set_background("white")
+        self.plotter.add_axes(xlabel="East", ylabel="North", zlabel="Up")
+        self.actors: dict[str, object] = {}
+        self._first = True
+        self._picking = False
+        self._ground_mesh: pv.DataSet | None = None
+        self._ground_half = 0.0
+        # Map-like mouse: drag moves, right drag rotates, wheel zooms, double click centres.
+        self.plotter.enable_custom_trackball_style(left="pan", middle="pan", right="rotate", shift_left="rotate",
+                                                   shift_right="pan")
+        self.plotter.setToolTip("Drag: move · Right drag: rotate · Wheel: zoom · Double click: edit a building, or centre here")
+        self.plotter.track_click_position(self._double_clicked, side="left", double=True)
+        self._detail_timer = QTimer(self)
+        self._detail_timer.setSingleShot(True)
+        self._detail_timer.setInterval(150)
+        self._detail_timer.timeout.connect(self.update_detail)
+        self.plotter.iren.add_observer("EndInteractionEvent", lambda *_: self._detail_timer.start())
+        for signal in (self.mode.currentIndexChanged, self.opacity.valueChanged, self.size.valueChanged):
+            signal.connect(lambda _: self.refresh())
+        for check in (self.show_lobe, self.cuts):
+            check.toggled.connect(lambda _: self.refresh())
+        for signal in (document.changed, document.selection_changed, document.layers_changed):
+            signal.connect(self.refresh)
+
+    def _extent_changed(self) -> None:
+        self.refresh()
+        self.plotter.reset_camera()
+        self.update_detail()
+
+    def _double_clicked(self, point) -> None:
+        if point is None:
+            return
+        if self.window_.tool == "origin":
+            self.window_.set_origin_from_map(float(point[0]), float(point[1]))
+            self.look_at(0.0, 0.0)
+            return
+        x, y, z = (float(v) for v in point)
+        for b in self.doc.project.environment.buildings:
+            top = max(b.eave_height_m, b.roof.ridge_height_m or 0.0)
+            near = [(x + dx, y + dy) for dx in (-0.05, 0.05) for dy in (-0.05, 0.05)]  # walls lie on the edge
+            if 0.2 < z <= top + 0.2 and any(contains(b.footprint_xy, *q) for q in near):
+                self.window_.edit_building(b.id)
+                return
+        self.look_at(x, y)
+
+    def look_at(self, x: float, y: float) -> None:
+        """Centre the camera on a ground position, keeping direction and distance."""
+        camera = self.plotter.camera
+        focus = np.array(camera.focal_point)
+        shift = np.array([x, y, focus[2]]) - focus
+        camera.position = tuple(np.array(camera.position) + shift)
+        camera.focal_point = tuple(focus + shift)
+        self.update_detail()
+
+    def update_detail(self) -> None:
+        """Sharp map patch around the point looked at: one texture over kilometres is too coarse."""
+        source, origin = self.window_.map_source(), self.doc.project.project_meta.origin_wgs84
+        if "detail" in self.actors:
+            self.plotter.remove_actor(self.actors.pop("detail"), render=False)
+        if source is None or origin is None or self._ground_mesh is None:
+            self.plotter.render()
+            return
+        camera = self.plotter.camera
+        distance = float(np.linalg.norm(np.subtract(camera.position, camera.focal_point)))
+        visible = camera.parallel_scale if camera.parallel_projection else distance * np.tan(
+            np.radians(camera.view_angle / 2))  # half of the height of the view, in metres
+        half = self._ground_half
+        size = float(np.clip(visible * 2, 50, half))
+        if size < 0.6 * half:
+            x, y = np.clip(camera.focal_point[:2], -half + size, half - size)
+            bounds = (x - size, x + size, y - size, y + size)
+            patch = self._ground_mesh.clip_box([*bounds, -1e5, 1e5], invert=False).extract_surface(
+                algorithm="dataset_surface")
+            if patch.n_points:
+                patch.points[:, 2] += max(0.02, 0.001 * visible)  # above the coarse ground, below the station
+                pixels = max(self.plotter.height() * self.devicePixelRatioF(), 256)
+                texture = map_texture(source, origin, patch, bounds, max(2 * visible / pixels, size / 1024))
+                if texture is not None:
+                    self._add("detail", patch, texture=texture)
+        self.plotter.render()
+
+    def set_view(self, view: str) -> None:
+        if view == "iso":
+            self.plotter.disable_parallel_projection()
+            self.plotter.view_isometric()
+        else:
+            self.plotter.enable_parallel_projection()
+            {"xy": self.plotter.view_xy, "xz": self.plotter.view_xz, "yz": self.plotter.view_yz}[view]()
+        self.plotter.reset_camera()
+        self.update_detail()
+
+    def _add(self, name: str, mesh, **kwargs) -> None:
+        kwargs.setdefault("pickable", not name.startswith(("lobe", "cut", "ground", "detail")))
+        self.actors[name] = self.plotter.add_mesh(mesh, name=name, reset_camera=False, render=False, **kwargs)
+
+    def refresh(self) -> None:
+        for actor in self.actors.values():
+            self.plotter.remove_actor(actor, render=False)
+        self.actors.clear()
+        for title in list(self.plotter.scalar_bars.keys()):
+            self.plotter.remove_scalar_bar(title, render=False)
+        project = self.doc.project
+        scene_items = [i for i in scene.items(project) if scene.LAYER_OF[i.ref[0]] not in self.doc.hidden]
+        everything = np.array([p for i in scene_items for p in i.points])
+        low, high = everything.min(axis=0) - 8, everything.max(axis=0) + 8
+        self._ground(low, high)
+        result = self.window_.current_result()
+        errors = self.window_.problem_refs()
+        for item in scene_items:
+            kind, key = item.ref
+            name = f"{kind}:{key}"
+            selected = item.ref in self.doc.selection
+            colour = "#ffd600" if selected else "#ff1744" if item.ref in errors else COLOURS[kind]
+            size = 0.12
+            if kind == "building":
+                b = scene.model_of(project, item.ref)
+                for i, (mesh, material) in enumerate(building_mesh(b)):
+                    self._add(f"{name}#{i}", mesh, color=colour if selected or item.ref in errors else material,
+                              opacity=0.55, show_edges=True)
+                if b.metal_gutters:
+                    ring = [p + [0, 0, b.eave_height_m] for p in item.points]
+                    self._add(f"{name}#g", pv.lines_from_points(np.array(ring + ring[:1])).tube(radius=0.08),
+                              color="#607d8b")
+            elif kind == "obstacle":
+                o = scene.model_of(project, item.ref)
+                if o.type == "overhead_line":
+                    self._add(name, pv.lines_from_points(np.array(item.points)).tube(radius=0.05), color=colour)
+                else:
+                    base = item.points[0]
+                    self._add(name, pv.Cylinder(center=base + [0, 0, o.height_m / 2], direction=(0, 0, 1),
+                                                radius=max(o.diameter_mm / 2000, 0.08), height=o.height_m),
+                              color=colour if selected else "#6d4c41" if o.type == "tree" else "#757575")
+                    if o.type == "tree" and o.crown_radius_m > 0:
+                        self._add(f"{name}#c", pv.Sphere(radius=o.crown_radius_m,
+                                                         center=base + [0, 0, o.height_m - o.crown_radius_m]),
+                                  color=colour, opacity=0.3)
+            elif kind == "box":
+                a, b_ = item.points
+                self._add(name, pv.Box(bounds=(a[0], b_[0], a[1], b_[1], a[2], b_[2])), color=colour, opacity=0.2)
+            elif kind == "pv":
+                self._add(name, pv.PolyData(np.array(item.points), faces=[len(item.points),
+                                                                         *range(len(item.points))]), color=colour)
+            elif kind in ("conductor", "cable", "radial", "downpipe"):
+                pts = np.array(item.points if kind != "downpipe"
+                               else [item.points[0], item.points[0] + [0, 0, item.height]])
+                if result is None or kind in ("radial", "downpipe"):
+                    self._add(name, pv.lines_from_points(pts).tube(radius=0.06 if kind != "conductor" else 0.08),
+                              color=colour)
+            else:
+                size = {"feed": 0.28, "anchor": 0.22, "shack": 0.35, "node": 0.14, "load": 0.2, "choke": 0.2,
+                        "source": 0.2}[kind]
+                self._add(name, pv.Sphere(radius=size, center=item.points[0]), color=colour,
+                          opacity=0.5 if kind == "anchor" else 1.0)
+        if result is not None:
+            self._currents(result)
+            if self.show_lobe.isChecked():
+                self._lobe(result, everything)
+        if not self._picking:
+            self.plotter.enable_mesh_picking(self._picked, use_actor=True, show=False, show_message=False,
+                                             left_clicking=True)
+            self._picking = True
+        if self._first:
+            self.plotter.view_isometric()
+            self.plotter.reset_camera()
+            self._first = False
+        self.update_detail()
+
+    def _ground(self, low, high) -> None:
+        """Flat plane, or the elevation data (with the map on it when the map is switched on)."""
+        dem, origin = self.window_.dem(), self.doc.project.project_meta.origin_wgs84
+        source = self.window_.map_source()
+        self._ground_mesh = None
+        half = float(self.extent.currentData()
+                     or max(np.abs([*low[:2], *high[:2]]).max() * 1.5, 300 if (dem or source) else 0))
+        if dem is None and source is None:
+            ground = pv.Plane(center=((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, -0.02),
+                              i_size=high[0] - low[0], j_size=high[1] - low[1], i_resolution=10, j_resolution=10)
+            self._add("ground", ground, color="#c8d6b9", show_edges=True, edge_color="#b0c0a0")
+            return
+        if dem:
+            mesh = terrain_mesh(dem, half)
+        else:
+            x, y = np.meshgrid(np.linspace(-half, half, 21), np.linspace(-half, half, 21))
+            mesh = pv.StructuredGrid(x, y, np.full_like(x, -0.05))
+        texture = None
+        if source and origin:
+            # The detail patch is cut from this very triangulation, so the two surfaces cannot cross.
+            mesh = mesh.extract_surface(algorithm="dataset_surface").triangulate()
+            self._ground_mesh, self._ground_half = mesh, half
+            texture = map_texture(source, origin, mesh, (-half, half, -half, half), 2 * half / 1024)
+        if texture is not None:
+            self._add("ground", mesh, texture=texture)
+            self.actors["ground_credit"] = self.plotter.add_text(tiles.CREDIT, position="lower_right", font_size=8,
+                                                                 color="black", name="ground_credit")
+        else:
+            self._add("ground", mesh, color="#c8d6b9", show_edges=True, edge_color="#a5b595")
+
+    def _currents(self, result) -> None:
+        """Colour-coded currents on antenna and shield (RMS amperes at TX power)."""
+        s = result.full
+        keep = [i for i, role in enumerate(s.segment_role) if role in ("antenna", "feed", "shield")]
+        points = s.segment_ends[keep].reshape(-1, 3)
+        lines = np.column_stack((np.full(len(keep), 2), np.arange(0, 2 * len(keep), 2),
+                                 np.arange(1, 2 * len(keep), 2)))
+        mesh = pv.PolyData(points, lines=lines.ravel())
+        mesh.cell_data["A rms"] = s.segment_current_a[keep]
+        self._add("current", mesh.tube(radius=0.09), scalars="A rms", cmap="plasma",
+                  scalar_bar_args={"title": "A rms", "vertical": True, "position_x": 0.02, "position_y": 0.25,
+                                   "height": 0.5, "width": 0.07, "color": "black"})
+
+    def _lobe(self, result, everything) -> None:
+        conductors = [p for i in scene.items(self.doc.project) if i.ref[0] == "conductor" for p in i.points]
+        centre = np.mean(conductors, axis=0)
+        size = float(self.size.value())
+        mode = self.mode.currentText()
+        alpha = self.opacity.value() / 100
+        bar = {"vertical": True, "position_x": 0.88, "position_y": 0.2, "height": 0.6, "width": 0.07,
+               "color": "black"}
+        if mode == "Difference":
+            grid = lobe_mesh(result.difference, 4, centre, size, difference=True)
+            self._add("lobe", grid, scalars="dB", cmap="coolwarm", clim=(-10, 10), opacity=alpha,
+                      scalar_bar_args=bar | {"title": "dB"})
+        else:
+            s = result.full if mode == "Full scenario" else result.reference
+            grid = lobe_mesh(s.pattern, 4, centre, size)
+            self._add("lobe", grid, scalars="dBi", cmap="turbo", clim=(s.max_gain_dbi - 30, s.max_gain_dbi),
+                      opacity=alpha, scalar_bar_args=bar | {"title": "dBi"})
+        if self.cuts.isChecked():
+            elevation, azimuth = self.window_.cut_angles()
+            t = np.linspace(0, 2 * np.pi, 121)
+            e = np.radians(elevation)
+            ring = centre + size * np.column_stack((np.cos(e) * np.sin(t), np.cos(e) * np.cos(t),
+                                                    np.full_like(t, np.sin(e))))
+            self._add("cut_el", pv.lines_from_points(ring), color="black", line_width=2)
+            a, u = np.radians(azimuth), np.linspace(0, np.pi, 91)
+            arc = centre + size * np.column_stack((np.cos(u) * np.sin(a), np.cos(u) * np.cos(a), np.sin(u)))
+            self._add("cut_az", pv.lines_from_points(arc), color="#d50000", line_width=2)
+
+    def _picked(self, actor) -> None:
+        for name, candidate in self.actors.items():
+            if candidate is actor:
+                kind, _, key = name.split("#")[0].partition(":")
+                for item in scene.items(self.doc.project):
+                    if item.ref[0] == kind and str(item.ref[1]) == key:
+                        self.doc.select(item.ref)
+                        return
+
+    def close_view(self) -> None:
+        self.plotter.close()

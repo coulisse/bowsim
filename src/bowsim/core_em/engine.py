@@ -1,0 +1,66 @@
+"""Replaceable NEC engine interface. The solver is an external program: nothing GPL is imported."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from abc import ABC, abstractmethod
+from pathlib import Path
+
+from bowsim.core_em.parser import NecResult, parse_output
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+class Cancelled(EngineError):
+    pass
+
+
+class NecEngine(ABC):
+    @abstractmethod
+    def run(self, deck: str) -> NecResult: ...
+
+
+class Nec2ppEngine(NecEngine):
+    """nec2++ found through the BOWSIM_NEC2 environment variable or the PATH."""
+
+    def __init__(self, executable: str | None = None, timeout_s: float = 600.0) -> None:
+        candidate = executable or os.environ.get("BOWSIM_NEC2") or "nec2++"
+        self.executable = shutil.which(candidate)
+        if self.executable is None:
+            raise EngineError(f"NEC-2 executable '{candidate}' not found. Install nec2++ and add it to the PATH, "
+                              "or set BOWSIM_NEC2 to its full path.")
+        self.timeout_s = timeout_s
+        self.cancel = threading.Event()
+        self.env = dict(os.environ)
+        # A private install (prefix/bin, prefix/lib) needs its library directory on the loader path.
+        library = Path(self.executable).resolve().parent.parent / "lib"
+        if any(library.glob("libnecpp*")):
+            self.env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(library), self.env.get("LD_LIBRARY_PATH"))))
+
+    def run(self, deck: str) -> NecResult:
+        with tempfile.TemporaryDirectory(prefix="bowsim-") as directory:
+            source, output = Path(directory, "model.nec"), Path(directory, "model.out")
+            source.write_text(deck, encoding="ascii")
+            log = Path(directory, "stderr.txt")
+            with log.open("w") as stderr:
+                proc = subprocess.Popen([self.executable, "-i", str(source), "-o", str(output)], env=self.env,
+                                        stdout=stderr, stderr=stderr, cwd=directory)
+                deadline = time.monotonic() + self.timeout_s
+                while proc.poll() is None:
+                    if self.cancel.is_set() or time.monotonic() > deadline:
+                        proc.kill()
+                        proc.wait()
+                        if self.cancel.is_set():
+                            raise Cancelled("simulation cancelled")
+                        raise EngineError(f"NEC run exceeded {self.timeout_s:g} s")
+                    time.sleep(0.01)
+            if proc.returncode != 0 or not output.exists():
+                raise EngineError(f"NEC failed (exit {proc.returncode}): {log.read_text(errors='replace').strip()}")
+            return parse_output(output.read_text(errors="replace"))

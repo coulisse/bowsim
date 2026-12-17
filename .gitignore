@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.serena/
+build/
+dist/
+*.egg-info/
+results/
+*.old
+*.OLD
+*.sv
+# Projects saved in the root folder contain the real station position.
+/*.json

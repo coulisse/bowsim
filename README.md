@@ -1,0 +1,251 @@
+# BowSim
+
+> **AI disclosure:** this project was developed with the assistance of generative AI. Code, tests and
+> documentation were largely AI-generated. Results have not been independently validated unless
+> explicitly stated below.
+
+HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solver.
+
+## Status
+
+| Milestone | State |
+| :-- | :-- |
+| M0: repository, licences | Complete |
+| M1: engine and CLI | Complete: all tests pass with nec2++ 2.3.5 |
+| M2: graphical application | Implemented; automated tests pass; **manual testing still to be done** |
+| M3: terrain and buildings | Implemented; automated tests pass; **manual testing still to be done**; not compared with measurements |
+| M4, M5 | Not started |
+
+![Scene, 3D lobe and pattern cuts](docs/screenshots/patterns.png)
+![Current distribution](docs/screenshots/currents.png)
+
+![Map in plan view and relief around the station](docs/screenshots/terrain.png)
+![Terrain profile towards one azimuth](docs/screenshots/terrain_profile.png)
+
+(Screenshots of the running program, rendered on a virtual X display. The place shown is Keswick, UK, with a
+fictitious antenna. Map and buildings © OpenStreetMap contributors; elevation: Copernicus DEM GLO-30.)
+
+## Features
+
+Implemented (M1, subject to the status above):
+
+- JSON project files with schema version and migration.
+- Station position as latitude and longitude, or as a Maidenhead locator (4, 6 or 8 characters).
+- Cable, ground, material, band and preset catalogues with sources.
+- Ten antenna templates; wire sag, cut length and anchor loads.
+- Wire-grid meshing of buildings, poles, overhead lines and trees; included/excluded object lists.
+- Coax shield, chokes, balun common-mode impedance, ground rod and raised radials.
+- Pre-simulation validation; NEC deck export and import.
+- Line, transformer and ATU chain; power budget; reference versus full-scenario comparison.
+- Matching lines, stubs, phasing lines and multiple sources.
+- Convergence and average gain tests.
+- Export to CSV, JSON, PNG, interactive 3D HTML and `.nec`.
+
+Graphical application (M2):
+
+- One window with project tree, 3D view, plan and elevation views, property forms and results.
+- Mouse drawing of buildings, PV panels, downpipes, trees, poles, overhead lines, anchors, forbidden
+  volumes, shack, cable, wires, loads, stubs, sources, chokes and radials; template insertion.
+- Snapping, numeric entry, measure, move/rotate/copy, layers, undo/redo, background image.
+- Live checks, wire lengths and anchor loads; background simulation with progress and cancel.
+- 3D lobe (full, reference, difference), polar cuts, SWR, R/X, losses, currents; export.
+
+Terrain and surroundings (M3):
+
+- Station position by locator, coordinates or a click on the map.
+- OpenStreetMap map behind the plan view and draped on the 3D ground (off by default).
+- Elevation download (Copernicus GLO-30, up to 15 km) or any local GeoTIFF in geographic coordinates.
+- Building import from OpenStreetMap, editable; guessed heights and materials are marked "est." and listed
+  in the warnings until you change them.
+- Radiation pattern over the terrain profiles (reflection and wedge diffraction), with the flat-ground curve
+  for comparison and a terrain profile plot.
+
+Planned or missing:
+
+- Railings; dragging the cut planes in 3D (use the sliders); a pictorial template library (templates
+  are chosen from a list); a single table view of the whole antenna (one object at a time).
+- Advisor (M4), packaging (M5).
+- Editing single points of the elevation data (replace the file instead); soil type from land cover.
+- 450 ohm ladder line: no published loss data was found, so use a `custom` cable.
+- Stubs and lines are ideal and lossless; the network feeding extra sources is not modelled.
+- Traps and coils on the coax shield. All presets use the same shield model.
+- Hip and shed metal roofs, roofs on footprints without four corners, railings, tree crowns.
+
+## Requirements and installation
+
+- Linux, [uv](https://docs.astral.sh/uv/), Python 3.15 (pinned; 3.12 also passes the tests).
+- nec2++ from <https://github.com/tmolteno/necpp>, installed by you. Follow its `INSTALL.md`.
+  Put `nec2++` on the `PATH`, or set `BOWSIM_NEC2` to its full path. If you install it under your home
+  directory, BowSim adds the sibling `lib` directory to the loader path by itself.
+
+```sh
+uv sync
+uv run pytest                     # on a headless machine: xvfb-run -a uv run pytest
+uv run bowsim-gui examples/efhw_station.json
+```
+
+In the GUI: draw or edit the scene, press F5 to choose bands or frequencies and simulate. The station
+position is under `Project` in the project tree. `Simulation > NEC-2 solver location` selects
+`nec2++` if it is not on the `PATH`.
+
+## Stations and antennas
+
+![Station workspace](docs/screenshots/station.png)
+![Choosing the position](docs/screenshots/position.png)
+
+A **station** is your house and surroundings, described once. An **antenna** project uses a station.
+
+1. `My stations…` (second toolbar) > `New…`: the Station workspace opens.
+2. `Station position`: search an address (or type a locator or coordinates), drag and zoom the map, click
+   on your house, `Use this position`. Then choose what to download (elevation, buildings).
+3. Draw or correct your house, trees, poles, anchor points and the shack. `Save station`.
+4. `New` > choose the station > `New antenna here`. The station is shown but cannot be moved by mistake.
+
+Stations are saved in `~/.local/share/bowsim/stations`. Each antenna file keeps a copy of its station, so it
+opens on another computer too; if your saved station has changed since, the newer one is used and you are
+told to simulate again. An older project file can become a station with
+`Station > Create station from this antenna file…`.
+
+When you go back to the Antenna workspace with a file that has its own surroundings, you are asked whether it
+should use the station you were working on.
+
+### Your house and the other buildings
+
+![Building editor](docs/screenshots/building_editor.png)
+
+The building under the station position is **your house** and is drawn in blue (right-click a building >
+`This is my house` to change it). Double-click a building in the plan view, or select it and use
+`Edit building`, to open the editor; `New building` creates one from scratch.
+
+- Drag the handles: yellow = corner, white = whole wall, green = wall height, red = roof ridge, blue = move.
+- Click a white handle and use `Add corner` or `Add body` (a second rectangular part with its own height and
+  roof); click a yellow handle and use `Remove corner`.
+- `Make rectangular` replaces an irregular OpenStreetMap outline: pitched roofs need 4 corners.
+- Wall and roof materials, floors, gutters and exact coordinates are in the panel on the right.
+
+Moving the station by less than 1 km keeps every object where it is on Earth. A longer move removes the
+imported buildings and elevation.
+
+Simulate with the `balanced` or `high_accuracy` preset; `draft` ignores the terrain.
+
+In the 3D view drag to move, right-drag to rotate, turn the wheel to zoom and double-click to centre (with
+`Set station on map` active, double-click sets the station). The map gets sharper around the centre of the
+view as you zoom in.
+
+The right side of the status bar shows what is loaded (elevation, imported buildings, map tiles downloading
+or failed). At high zoom open countryside is a nearly blank tile: zoom out with the wheel.
+
+Downloads are kept under the user data directory (`~/.local/share/bowsim`) and reused without network.
+**Privacy:** these downloads, the map and the address search tell the servers (OpenStreetMap, Nominatim,
+Overpass, AWS) which area you
+are looking at. A saved project contains your coordinates.
+
+| Preset | Terrain | Time per frequency (example station, 15 km mountain DEM, i5-4460) |
+| :-- | :-- | :-- |
+| draft | none | 0.5 s |
+| balanced | every 15° of azimuth, 5 km | 2 s |
+| high_accuracy | every 5° of azimuth, 15 km | 48 s |
+
+(Times measured with the Numba kernels already compiled; the first run is slower.)
+
+How it works: NEC solves the antenna currents over flat ground; the far field is then recomputed from those
+currents over the elevation profile of each azimuth, adding one reflection (Fresnel) and one edge
+diffraction (UTD, Kouyoumjian-Pathak, with Luebbers' coefficients for lossy ground) per ray.
+
+## Command line
+
+```sh
+uv run bowsim validate examples/efhw_station.json --freq 14.1
+uv run bowsim export-nec examples/efhw_station.json --freq 14.1 --out model.nec
+uv run bowsim simulate examples/efhw_station.json --band 20 --out results   # needs nec2++
+uv run bowsim benchmark examples/efhw_station.json --freq 14.1              # needs nec2++
+uv run bowsim template dipole --out dipole.json --set length_m=10
+uv run bowsim import-nec model.nec --out imported.json
+```
+
+`examples/efhw_station.json` is a fictitious station at latitude 0, longitude 0. Its antenna is not tuned.
+
+## Validation
+
+Run with nec2++ 2.3.5 (commit 507341f): 151 tests passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
+elevation and building data and need no network.
+
+| Check | Expected | Obtained | Tolerance |
+| :-- | :-- | :-- | :-- |
+| λ/2 thin dipole, free space | 73 + j42 Ω, 2.15 dBi | 77.9 + j44.5 Ω, 2.16 dBi | 8 Ω, 0.1 dB |
+| Resonant dipole | length 0.47–0.49 λ, R 65–75 Ω | 0.488 λ, 72.2 Ω | range |
+| λ/4 monopole, perfect ground | 36.5 + j21 Ω, 5.15 dBi | 38.9 + j22.3 Ω, 5.17 dBi | 5 Ω, 0.2 dB |
+| Reflector λ/4 from a dipole | directional, away from it | front/back 9.4 dB | more than 3 dB |
+| Ideal choke (cable at right angles to a dipole) | common mode cancelled | below 5 % of bare | 5 % |
+| Matched line, 100 m, each cable | the catalogue k1/k2 law | passed | 0.05 dB |
+| Lossless quarter-wave line | Zin = Z0²/ZL | passed | 0.5 % |
+| Power budget | closes | passed | 1 % |
+| Scenario with no objects | difference 0 dB | passed | exact |
+| Re-running an exported deck | same impedance | passed | exact |
+| Quarter-wave stubs across a feed | short: no effect; open: short circuit | passed | 1 %, 5 % |
+| Terrain code over flat ground versus NEC pattern (dipole 14.1 and 28.5 MHz, vertical, delta loop) | same pattern | passed | 0.5 dB, above 3°, within 15 dB of the peak |
+| UTD on the shadow boundary of a half-plane | half the incident field | passed | 10 % |
+| Pattern behind a 40 m hill | continuous; shadow below free space | passed | 1 dB per 0.05° step, within 10 dB of the peak |
+| Simulation with a slope to the East | East weaker than West at 5° | passed | more than 3 dB |
+
+The terrain results have **not** been compared with field measurements or with another terrain program.
+
+An ideal choke stops the conducted current where it is inserted. Current induced further along the cable
+by the antenna field remains, which is expected.
+
+**Convergence** (14.1 MHz, segmentation ×1, ×2, ×4): centre-fed dipole 71.5, 71.1, 71.3 Ω. The end-fed
+example does **not** converge as well: R = 1684, 2062, 2271 Ω. Treat end-fed impedances as uncertain;
+the program warns when doubling the segmentation changes R or X by more than 5 %.
+
+**Cable fit:** the k1/k2 law differs from its source data by at most 0.1 % (Cellflex), 0.3 % (RG-58),
+1.7 % (RG-213), 2.9 % (LMR-400), 13 % (H155, at 5 MHz) and 36 % (300 ohm ladder line, at 1 MHz).
+A warning is shown when the nearest data point differs by more than 5 %.
+
+**Benchmark:** example station, `draft`, 219 segments, Intel Core i5-4460: 0.25 s per evaluation,
+about 239 evaluations per minute on one process.
+
+### GUI testing
+
+Tested automatically (`tests/test_gui.py`, synthetic mouse and keyboard): drawing and extruding a
+building, placing tree, pole, anchor and forbidden volume, dragging a node with anchor snap, error
+highlighting, wire, coil, feedpoint and choke placement, cable drawing with numeric entry, selection
+sync, property edits, delete, move, rotate, copy, undo/redo, layer lock, template insert, save and
+reopen, simulation, chart data, 3D modes, stale mark, cancel.
+
+**Still to be tested by hand:** real mouse use of orbit, pan and zoom; picking in the 3D view; PV,
+downpipe, overhead line, shack, radial, trap, stub and source tools; measure; background image; file
+dialogs, .nec import/export and result export from the menus; fluidity on integrated graphics; the
+position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, and 3D with many buildings.
+
+## Model limitations
+
+- NEC-2 thin-wire method: no buried wires, and no wire may touch a Sommerfeld-Norton ground.
+- The ground rod is a resistor on a raised stub; radials are raised. Ground losses are uncertain.
+- Wire insulation is an equivalent inductance. Radius steps in tubes are not corrected.
+- Only flat and gable roofs on 4 corners enter the simulation; other roofs are drawn but listed as excluded.
+  Balconies, window grilles, fences, gates and pools cannot be described yet.
+- Where the wire grids of adjoining buildings would overlap, only the first building's wires are kept.
+- Building dielectrics cannot be represented; walls are resistively loaded grids (rough estimate).
+- Trees are included only if `trunk_sigma_s_m` is given: no sourced default exists.
+- Building grids use at most 2 m spacing, finer than the preset table, and stop above ground.
+- Ground loss in the power budget is a remainder, so budget closure does not validate it.
+- Terrain is 2.5-D: each azimuth profile is treated as uniform sideways. One diffraction per ray, so gains in
+  deep shadow behind successive ridges are unreliable. No Earth curvature, surface wave or sky wave.
+- Antenna impedance, currents, efficiency and power budget assume flat ground around the antenna.
+- GLO-30 has 30 m spacing and includes roofs and trees; the ground within 60 m of the station is taken as
+  flat, fading in up to 120 m.
+- Buildings far from the antenna count as diffracting blocks only with a bare-ground elevation file or no
+  file; with GLO-30 they are already (coarsely) in the surface. OpenStreetMap multipolygon buildings are
+  not imported. Most OpenStreetMap buildings have no height: it is estimated.
+- Ground constants are the same everywhere.
+
+## Disclaimer
+
+Simulations do not replace measurements or electrical, mechanical, lightning and RF exposure safety
+checks, and do not guarantee regulatory compliance.
+
+## Licence and contributing
+
+MIT, see `LICENSE`. Third-party licences and data attributions: `THIRD_PARTY_LICENSES.md`.
+To contribute, open an issue or pull request with tests, in English, citing the source of any
+physical model.

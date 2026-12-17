@@ -1,0 +1,373 @@
+"""GUI interaction tests (pytest-qt). They need a display: use xvfb-run on a headless machine."""
+
+import os
+
+import numpy as np
+import pytest
+
+if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    pytest.skip("GUI tests need a display (xvfb-run)", allow_module_level=True)
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QComboBox, QInputDialog, QMessageBox
+
+from bowsim.gui.document import Document
+from bowsim.gui.main import MainWindow
+from bowsim.gui.plots import beamwidth
+
+LEFT = Qt.MouseButton.LeftButton
+
+
+@pytest.fixture
+def window(qtbot, project, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"unexpected warning: {a[2]}"))
+    w = MainWindow(Document(project))
+    w.show()
+    qtbot.waitExposed(w)
+    plan = w.views["plan"]
+    plan.scale, plan.centre = 10.0, np.array([10.0, 5.0])
+    yield w
+    w.doc.saved_revision = w.doc.revision
+    w.close()
+
+
+def at(canvas, x, y, z=0.0) -> QPoint:
+    return canvas.to_screen((x, y, z)).toPoint()
+
+
+def click(qtbot, window, *points, view="plan"):
+    canvas = window.views[view]
+    for p in points:
+        qtbot.mouseClick(canvas, LEFT, pos=at(canvas, *p))
+
+
+def drag(qtbot, window, start, end, view="plan"):
+    canvas = window.views[view]
+    qtbot.mousePress(canvas, LEFT, pos=at(canvas, *start))
+    qtbot.mouseMove(canvas, at(canvas, *end))
+    qtbot.mouseRelease(canvas, LEFT, pos=at(canvas, *end))
+
+
+def test_draw_and_extrude_building_then_undo(qtbot, window, monkeypatch):
+    monkeypatch.setattr(QInputDialog, "getDouble", lambda *a, **k: (4.5, True))
+    window.set_tool("building")
+    click(qtbot, window, (16, -6), (22, -6), (22, -2), (16, -2))
+    qtbot.keyClick(window.views["plan"], Qt.Key.Key_Return)
+    added = window.doc.project.environment.buildings[-1]
+    assert added.eave_height_m == 4.5 and added.footprint_xy == [(16, -6), (22, -6), (22, -2), (16, -2)]
+    assert window.doc.selection == [("building", added.id)]
+    window.doc.undo()
+    assert len(window.doc.project.environment.buildings) == 1
+    window.doc.redo()
+    assert len(window.doc.project.environment.buildings) == 2
+
+
+def test_place_point_objects_and_forbidden_volume(qtbot, window, monkeypatch):
+    for tool, position in (("tree", (26, -4)), ("pole", (28, -4)), ("anchor", (20, -4))):
+        window.set_tool(tool)
+        click(qtbot, window, position)
+    env = window.doc.project.environment
+    assert [o.type for o in env.obstacles] == ["tree", "tree", "pole"]
+    assert window.doc.project.constraints.anchors[-1].xyz == (20, -4, 8)
+    heights = iter([0.0, 3.0])
+    monkeypatch.setattr(QInputDialog, "getDouble", lambda *a, **k: (next(heights), True))
+    window.set_tool("box")
+    click(qtbot, window, (16, -8), (20, -6))
+    assert window.doc.project.constraints.forbidden_boxes_3d[0].max_xyz == (20, -6, 3)
+
+
+def test_drag_node_snaps_to_anchor_and_updates_length(qtbot, window):
+    before = window.mechanics.wires["w2"]["cut_length_m"]
+    drag(qtbot, window, (24, 14, 6), (26, 13, 6))
+    node = next(n for n in window.doc.project.antenna.nodes if n.id == "n_end")
+    assert node.xyz == (26, 13, 6) and node.anchor_id is None
+    qtbot.waitUntil(lambda: window.mechanics.wires["w2"]["cut_length_m"] != before)
+    drag(qtbot, window, (26, 13, 6), (24.2, 14.1, 6))
+    node = next(n for n in window.doc.project.antenna.nodes if n.id == "n_end")
+    assert node.xyz == (24, 14, 6) and node.anchor_id == "anc_fence"
+
+
+def test_collision_is_highlighted_on_the_object(qtbot, window):
+    assert window.doc.edit(lambda p: setattr(p.antenna.nodes[2], "xyz", (24, 14, -1)))
+    qtbot.waitUntil(lambda: ("conductor", "w2") in window.problem_refs())
+
+
+def test_wire_feed_coil_and_choke(qtbot, window):
+    window.set_tool("wire")
+    click(qtbot, window, (24, 14, 6), (28, 14))
+    wire = window.doc.project.antenna.conductors[-1]
+    assert wire.from_ == "n_end" and len(window.doc.project.antenna.nodes) == 4
+    window.set_tool("coil")
+    click(qtbot, window, (26, 14))
+    load = window.doc.project.antenna.lumped_loads[-1]
+    assert load.conductor_id == wire.id and load.position_norm == pytest.approx(0.5, abs=0.05)
+    window.set_tool("feed")
+    click(qtbot, window, (26, 14))
+    assert window.doc.project.antenna.feed.conductor_id == wire.id
+    window.set_tool("choke")
+    click(qtbot, window, (4.5, 5))
+    assert len(window.doc.project.rf_station.coax.chokes) == 2
+
+
+def test_cable_route_and_numeric_entry(qtbot, window):
+    window.set_tool("cable")
+    click(qtbot, window, (2, 2), (6, 2))
+    window.entry.setText("6,5,11")
+    qtbot.keyClick(window.entry, Qt.Key.Key_Return)
+    qtbot.keyClick(window.views["plan"], Qt.Key.Key_Return)
+    path = window.doc.project.rf_station.coax.path_xyz
+    assert path == [(2, 2, 8), (6, 2, 8), (6, 5, 11)]
+    assert window.doc.project.rf_station.shack_xyz == (2, 2, 8)
+
+
+def test_selection_is_shared_and_properties_edit_the_model(qtbot, window):
+    click(qtbot, window, (12, 3, 0))  # an edge of the building
+    assert window.doc.selection == [("building", "home_main")]
+    assert [i.text(0) for i in window.tree.selectedItems()] == ["home_main"]
+    combo = next(c for c in window.properties.widget().findChildren(QComboBox)
+                 if c.currentText() == "reinforced_concrete")
+    combo.setCurrentText("brick")
+    combo.textActivated.emit("brick")
+    assert window.doc.project.environment.buildings[0].wall_material == "brick"
+
+
+def test_every_settings_entry_has_a_form(window):
+    for kind in ("meta", "ground", "station", "cable", "feed"):
+        window.doc.select((kind, 0))
+        assert window.properties.widget().findChildren(QComboBox) or kind == "station"
+
+
+def test_delete_move_and_copy(window):
+    from bowsim.gui import items
+
+    window.doc.select(("obstacle", "tree_1"))
+    window.delete_selection()
+    assert not window.doc.project.environment.obstacles
+    window.doc.edit(lambda p: items.transform(p, [("building", "home_main")], (20, 0, 0), copy=True))
+    assert window.doc.project.environment.buildings[1].footprint_xy[0] == (20, 0)
+    window.doc.edit(lambda p: items.transform(p, [("building", "home_main")], (0, 0, 0), 90))
+    assert window.doc.project.environment.buildings[0].footprint_xy[0] == pytest.approx((11, -1))
+
+
+def test_fed_conductor_cannot_be_deleted(window):
+    window.doc.select(("conductor", "w1"))
+    window.delete_selection()
+    assert len(window.doc.project.antenna.conductors) == 2
+
+
+def test_locked_layer_cannot_be_picked(qtbot, window):
+    window.layer_boxes["buildings"][1].setChecked(True)
+    click(qtbot, window, (12, 3, 0))
+    assert window.doc.selection == []
+
+
+def test_template_and_save_reopen(window, tmp_path, monkeypatch):
+    from bowsim.gui import dialogs
+
+    monkeypatch.setattr(dialogs.TemplateDialog, "exec", lambda self: (self.name.setCurrentText("delta_loop"), 1)[1])
+    window.insert_template()
+    assert window.doc.project.antenna.family == "delta_loop"
+    window.doc.save(str(tmp_path / "p.json"))
+    window.open(str(tmp_path / "p.json"))
+    assert window.doc.project.antenna.family == "delta_loop" and not window.doc.dirty
+
+
+def test_beamwidth():
+    angle = np.arange(0, 360, 5.0)
+    gain = -((angle - 180) / 30) ** 2 * 3  # -3 dB at 180 +/- 30 degrees
+    assert beamwidth(angle, gain, True) == pytest.approx(60, abs=2)
+    assert beamwidth(angle, np.zeros_like(angle), True) is None
+
+
+@pytest.mark.nec
+def test_background_simulation_results_and_stale_mark(qtbot, window, tmp_path):
+    assert window.start_simulation([14.1, 14.2], "draft", convergence=False)
+    qtbot.waitUntil(lambda: len(window.results) == 2, timeout=60000)
+    assert window.summary.columnCount() == 4 and not window.stale.isVisible()
+    for name, chart in window.charts.items():
+        chart.refresh()
+        if name == "terrain":
+            continue  # flat ground: there is no profile to plot
+        assert len(chart.rows) > 1, name
+    window.patterns.elevation.setValue(30)
+    window.patterns.write_csv(str(tmp_path / "cut.csv"))
+    assert (tmp_path / "cut.csv").stat().st_size > 1000
+    for mode in ("Reference", "Difference", "Full scenario"):
+        window.view3d.mode.setCurrentText(mode)
+        assert "lobe" in window.view3d.actors
+    window.pin_results()
+    assert window.patterns.series.count() == 3
+    window.doc.edit(lambda p: setattr(p.rf_station, "tx_power_w", 50.0))
+    assert window.stale.isVisible()
+
+
+@pytest.mark.nec
+def test_cancel_simulation(qtbot, window):
+    assert window.start_simulation([14.0 + i / 100 for i in range(30)], "high_accuracy")
+    with qtbot.waitSignal(window.worker.cancelled, timeout=60000):
+        window.cancel_simulation()
+    assert not window.results
+
+
+def test_sections_and_line_ends_are_edited_with_widgets(window):
+    from PySide6.QtWidgets import QCheckBox, QLineEdit, QPushButton
+
+    from bowsim.schema.models import AntennaLine, Tap
+
+    window.doc.select(("conductor", "w1"))
+    form = window.properties.widget()
+    assert not [e for e in form.findChildren(QLineEdit) if e.text().startswith("[")]
+    next(b for b in form.findChildren(QPushButton) if b.text() == "Add row").click()
+    assert window.doc.project.antenna.conductors[0].sections[0].fraction == 1
+    window.doc.edit(lambda p: p.antenna.lines.append(
+        AntennaLine(id="s", z0_ohm=450, length_m=5, start=Tap(conductor_id="w1", position_norm=0.5))))
+    window.doc.select(("line", 0))
+    next(c for c in window.properties.widget().findChildren(QCheckBox) if c.text() == "Enabled").setChecked(True)
+    assert window.doc.project.antenna.lines[0].end.conductor_id == "w2"
+
+
+def test_locator_sets_station_position(window):
+    from PySide6.QtWidgets import QLineEdit
+
+    window.doc.select(("meta", 0))
+    field = next(e for e in window.properties.widget().findChildren(QLineEdit) if e.placeholderText() == "e.g. JJ00aa")
+    field.setText("io91wm")
+    field.editingFinished.emit()
+    origin = window.doc.project.project_meta.origin_wgs84
+    assert (origin.lat, origin.lon) == (pytest.approx(51.520833), pytest.approx(-0.125))
+
+
+def test_station_position_and_moving_it_drops_imported_data(qtbot, window, monkeypatch):
+    from bowsim.gui import environment
+    from bowsim.schema.models import Building
+
+    window.doc.edit(lambda p: environment.set_origin(p, 45.0, 7.0))
+    window.doc.edit(lambda p: p.environment.buildings.append(
+        Building(id="osm_1", footprint_xy=[(30, 0), (34, 0), (34, 4)], eave_height_m=5, source="openstreetmap")))
+    window.set_tool("origin")
+    click(qtbot, window, (10, 10))
+    origin = window.doc.project.project_meta.origin_wgs84
+    assert origin.lat > 45.0 and origin.lon > 7.0 and window.tool == "select"
+    # A move of a few metres keeps everything where it is on Earth.
+    moved = {b.id: b for b in window.doc.project.environment.buildings}
+    assert moved["osm_1"].footprint_xy[0] == pytest.approx((20, -10), abs=0.1)
+    window.doc.edit(lambda p: environment.set_origin(p, 45.2, 7.0))
+    assert [b.id for b in window.doc.project.environment.buildings] == ["home_main"]
+
+
+def test_download_applies_terrain_and_buildings(qtbot, window, monkeypatch, tmp_path):
+    from test_terrain import write_dem
+
+    from bowsim.gui import environment
+    from bowsim.terrain_gis import dem, osm
+
+    def fake_download(lat, lon, radius, destination):
+        write_dem(tmp_path / "glo30_fake.tif", lat, lon, lambda x, y: 0.02 * x)
+        return tmp_path / "glo30_fake.tif"
+
+    ring = [(45.0006, 7.0006), (45.0006, 7.0008), (45.0008, 7.0008), (45.0006, 7.0006)]
+    response = {"elements": [{"type": "way", "id": 7, "tags": {"building:levels": "3"},
+                              "geometry": [{"lat": a, "lon": b} for a, b in ring]}]}
+    monkeypatch.setattr(dem, "download", fake_download)
+    monkeypatch.setattr(osm, "fetch", lambda *a: response)
+    monkeypatch.setattr(environment, "data_directory", lambda: tmp_path)
+    window.doc.edit(lambda p: environment.set_origin(p, 45.0, 7.0))
+    window.start_download(1.0, 100.0)
+    assert "Downloading" in window.env_label.text() and not window.download_bar.isHidden()
+    qtbot.waitUntil(lambda: window.doc.project.environment.dem_geotiff_path is not None, timeout=20000)
+    imported = window.doc.project.environment.buildings[-1]
+    assert imported.id == "osm_7" and imported.eave_height_m == 9 and imported.estimated == ["height", "material"]  # levels x 3 m
+    window.doc.edit(lambda p: setattr(p.environment.buildings[-1], "eave_height_m", 11.0))
+    assert window.doc.project.environment.buildings[-1].estimated == ["material"]
+    assert window.dem() is not None
+    qtbot.waitUntil(lambda: window.download_bar.isHidden(), timeout=5000)
+    assert window.env_label.text() == "Elevation: loaded | OSM buildings: 1"
+    window.view3d.refresh()
+    assert window.view3d.actors["ground"].GetMapper().GetInput().bounds[5] > 1  # not a flat plane
+    window.view3d.extent.setCurrentIndex(window.view3d.extent.findData(3000.0))
+    assert window.view3d.actors["ground"].GetMapper().GetInput().bounds[1] == pytest.approx(3000)
+
+
+def test_map_tiles_are_drawn_and_credited(window, qtbot):
+    from PySide6.QtGui import QColor, QImage
+
+    from bowsim.gui import environment, tiles
+
+    class Offline(tiles.TileSource):
+        def get(self, zoom, x, y):
+            image = QImage(256, 256, QImage.Format.Format_RGB888)
+            image.fill(QColor("#3366cc"))
+            return image
+
+    window.doc.edit(lambda p: environment.set_origin(p, 45.0, 7.0))
+    window.tiles = Offline()
+    window.map_action.setChecked(True)
+    window.toggle_map()
+    colour = window.views["plan"].grab().toImage().pixelColor(30, 60)
+    assert colour.blue() > colour.red()
+    assert "ground_credit" in window.view3d.actors
+
+
+def test_tile_arithmetic():
+    from bowsim.gui.tiles import corner_of, tile_of, zoom_for
+
+    x, y = tile_of(0.0, 0.0, 3)
+    assert (x, y) == (4.0, pytest.approx(4.0))
+    assert corner_of(*tile_of(45.0, 7.0, 15), 15) == (pytest.approx(45.0), pytest.approx(7.0))
+    assert zoom_for(156543.03, 0.0) == 1 and zoom_for(0.001, 45.0) == 19
+
+
+def test_map_status_reports_progress_and_failures():
+    from bowsim.gui.tiles import TileSource
+
+    source = TileSource()
+    source.pending.add((1, 0, 0))
+    assert "downloading 1" in source.status()
+    source.pending.clear()
+    source.failed.add((1, 0, 0))
+    assert "FAILED" in source.status()
+
+
+def test_3d_map_gets_sharper_where_the_camera_looks(window):
+    from PySide6.QtGui import QColor, QImage
+
+    from bowsim.gui import environment, tiles
+
+    zooms = []
+
+    class Offline(tiles.TileSource):
+        def get(self, zoom, x, y):
+            zooms.append(zoom)
+            image = QImage(256, 256, QImage.Format.Format_RGB888)
+            image.fill(QColor("#3366cc"))
+            return image
+
+    window.doc.edit(lambda p: environment.set_origin(p, 45.0, 7.0))
+    window.tiles = Offline()
+    window.map_action.setChecked(True)
+    window.toggle_map()
+    view = window.view3d
+    view.extent.setCurrentIndex(view.extent.findData(6000.0))
+    coarse = min(zooms)  # the texture covering all 12 km
+    zooms.clear()
+    view.look_at(2000.0, 1000.0)
+    view.plotter.camera.zoom(40)
+    view.update_detail()
+    assert max(zooms) >= coarse + 3
+    x0, x1, y0, y1, *_ = view.actors["detail"].GetMapper().GetInput().bounds
+    assert x0 < 2000 < x1 and y0 < 1000 < y1 and x1 - x0 < 1000
+    view.set_view("xy")
+    view.plotter.camera.parallel_scale = 20
+    view.look_at(0.0, 0.0)
+    assert view.actors["detail"].GetMapper().GetInput().bounds[5] < 0.2  # does not bury the station
+
+
+def test_3d_double_click_sets_the_station_when_that_tool_is_active(window):
+    from bowsim.gui import environment
+
+    window.doc.edit(lambda p: environment.set_origin(p, 45.0, 7.0))
+    window.set_tool("origin")
+    window.view3d._double_clicked((100.0, 200.0, 0.0))
+    origin = window.doc.project.project_meta.origin_wgs84
+    assert origin.lat > 45.0 and origin.lon > 7.0 and window.tool == "select"
