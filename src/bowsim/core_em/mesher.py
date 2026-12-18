@@ -272,7 +272,8 @@ class _Grid:
                 model.note(f"{role}: grid wires closer than one radius to each other were dropped", True)
                 continue
             if _collides(np.array(a), np.array(b), radius, taken):
-                model.note("grid wires of adjoining buildings that would overlap were modelled once", True)
+                model.note("grid wires that would overlap another object (adjoining buildings, a pole beside a fence) "
+                           "were modelled once; the pole or the first structure is kept", True)
                 continue
             own.append((np.array(a), np.array(b), radius))
             n = _segments(float(np.linalg.norm(np.subtract(a, b))), seg)
@@ -421,7 +422,7 @@ def _building(model: WireModel, b: Building, spacing: float, radius_limit: float
 
 
 def _obstacle(model: WireModel, o: Obstacle, radius_limit: float, lam: float, reactive: bool,
-              spacing: float, seg: float) -> None:
+              spacing: float, seg: float, taken: list) -> None:
     z_min = max(0.001 * lam, 0.1)
     if o.type == "overhead_line":
         pts = [np.array(p, float) for p in o.path_xyz]
@@ -450,6 +451,7 @@ def _obstacle(model: WireModel, o: Obstacle, radius_limit: float, lam: float, re
     for a, b in itertools.pairwise(pts):
         n = _segments(float(np.linalg.norm(b - a)), min(seg, spacing))
         index = model.add(a, b, radius, n, o.id, o.id)
+        taken.append((a, b, radius))  # grids of buildings and fences open where this wire is
         for kind, values in loads:
             model.loads.append(Load(kind, index, 1, n, values, f"object:{o.id}"))
     model.included.append({"id": o.id, "method": "MoM wire", "parts": o.type})
@@ -528,12 +530,12 @@ def mesh(project: Project, f_mhz: float, preset: str | None = None, objects: boo
         radius_limit = spec.grid_radius_wl * lam
         taken: list = []
         cable = [(np.array(w.start), np.array(w.end), w.radius) for w in model.wires if w.role in ("shield", "ground")]
+        for o in project.environment.obstacles:  # poles and trunks first: grids of other objects open around them
+            _obstacle(model, o, radius_limit, lam, spec.reactive_dielectrics, spacing, seg, taken)
         for f in project.environment.features:  # before the walls: where they overlap, the metal is kept
             _feature(model, f, spacing, radius_limit, lam, taken, cable, f_mhz)
         for b in project.environment.buildings:
             _building(model, b, spacing, radius_limit, lam, spec.reactive_dielectrics, seg, f_mhz, taken, cable)
-        for o in project.environment.obstacles:
-            _obstacle(model, o, radius_limit, lam, spec.reactive_dielectrics, spacing, seg)
     else:
         for item in [*project.environment.buildings, *project.environment.obstacles, *project.environment.features]:
             model.excluded.append({"id": item.id, "reason": "reference scenario"})

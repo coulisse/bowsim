@@ -114,3 +114,17 @@ if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         assert building.roof.ridge_height_m == 7.0  # two metres above the eaves
         walls, roof = building_mesh(building)
         assert roof[0].bounds[5] == pytest.approx(7.0) and walls[0].bounds[5] == pytest.approx(7.0)  # an L-shape too
+
+
+def test_a_pole_standing_in_a_fence_does_not_break_the_model(project):
+    from bowsim.core_em.mesher import mesh
+    from bowsim.core_em.validator import check_model
+    from bowsim.schema.models import Feature, Obstacle
+
+    project.environment.features = [Feature(id="fence_1", type="fence", points_xy=[(-8, -16), (-8, -6)], height_m=1.8)]
+    project.environment.obstacles = [Obstacle(id="pole_1", type="pole", base_xyz=(-8, -16, 0), height_m=10,
+                                              diameter_mm=100)]
+    model = mesh(project, 14.1, "balanced")  # the draft preset leaves out objects this far from the antenna
+    assert not [i for i in check_model(model, 14.1) if i.code == "overlap"]
+    assert any(w.source == "pole_1" for w in model.wires)  # the pole is kept
+    assert any("pole beside a fence" in n for n in model.warnings + model.assumptions)

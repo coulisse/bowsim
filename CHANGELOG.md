@@ -30,6 +30,8 @@
   (Cebik's equations), hex beam, cobweb and Beverage; the Advisor tries the simple ones.
 
 ### Fixed
+- A pole standing at the end of a fence (or inside a wall grid) made NEC reject the model and the Advisor stop; the grid now
+  opens around the pole and the results say so.
 - Two objects of the station that overlap (e.g. a fence post and a pole on the same line) made NEC reject every design in the
   detailed check of the Advisor; the validator now reports it as an error naming both objects, and the Advisor stops at the start.
 - The window title lost its asterisk only after the next edit; a pitched roof chosen in the property form had no ridge and

@@ -314,7 +314,7 @@ position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, 
 - Wire insulation is an equivalent inductance. Radius steps in tubes are not corrected.
 - Only flat and gable roofs on 4 corners enter the simulation; other roofs are drawn but listed as excluded.
 - Metal grilles and railings are coarse wire frames: single bars are not resolved. Water cannot be modelled.
-- Where the wire grids of adjoining buildings would overlap, only the first building's wires are kept.
+- Where the wire grids of adjoining buildings, or of a fence or wall beside a pole, would overlap, only one is kept (poles and trunks first, then fences, then buildings in order); the results say so.
 - Building dielectrics cannot be represented; walls are resistively loaded grids (rough estimate).
 - Trees are included only if `trunk_sigma_s_m` is given: no sourced default exists.
 - Building grids use at most 2 m spacing, finer than the preset table, and stop above ground.
