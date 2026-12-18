@@ -30,7 +30,8 @@ from bowsim.core_em.geometry import segment_distance
 from bowsim.core_em.loads import insulation_inductance, load_impedance
 from bowsim.core_em.model import Line, Load, WireModel
 from bowsim.schema.catalogues import CONDUCTIVITY, PRESETS, dielectric
-from bowsim.schema.models import Building, Obstacle, Project, Tap
+from bowsim.schema.footprint import balcony_outline
+from bowsim.schema.models import Building, Feature, Obstacle, Project, Tap
 
 C0 = 299_792_458.0
 SHIELD_RADIUS = 0.0036  # m, typical outer conductor of an RG-213 / LMR-400 class cable
@@ -267,6 +268,9 @@ class _Grid:
                 model.note(f"{role}: the wire grid is opened where the cable or ground lead passes closer than 3 "
                            "radii; no bond to the structure is modelled (rough estimate)", True)
                 continue
+            if _collides(np.array(a), np.array(b), radius, own, 1.0):  # NEC rejects this geometry
+                model.note(f"{role}: grid wires closer than one radius to each other were dropped", True)
+                continue
             if _collides(np.array(a), np.array(b), radius, taken):
                 model.note("grid wires of adjoining buildings that would overlap were modelled once", True)
                 continue
@@ -280,10 +284,10 @@ class _Grid:
         taken += own
 
 
-def _collides(a: np.ndarray, b: np.ndarray, radius: float, taken: list) -> bool:
-    """True if edge a-b overlaps, or passes within three radii of, an edge without meeting it at a node."""
+def _collides(a: np.ndarray, b: np.ndarray, radius: float, taken: list, factor: float = 3.0) -> bool:
+    """True if edge a-b overlaps, or passes within ``factor`` radii of, an edge without meeting it at a node."""
     for c, d, other in taken:
-        limit = 3 * max(radius, other)
+        limit = factor * max(radius, other)
         if np.any(np.minimum(a, b) > np.maximum(c, d) + limit) or np.any(np.minimum(c, d) > np.maximum(a, b) + limit):
             continue
         shared = [(p, q, s, t) for p, q in ((a, b), (b, a)) for s, t in ((c, d), (d, c)) if np.allclose(p, s, atol=2e-3)]
@@ -296,12 +300,28 @@ def _collides(a: np.ndarray, b: np.ndarray, radius: float, taken: list) -> bool:
     return False
 
 
+def _merge_short_sides(fp: list[np.ndarray], shortest: float) -> list[np.ndarray]:
+    """Drop corners that would put two grid posts inside each other."""
+    fp = list(fp)
+    while len(fp) > 3:
+        lengths = [float(np.linalg.norm(fp[(i + 1) % len(fp)] - fp[i])) for i in range(len(fp))]
+        i = int(np.argmin(lengths))
+        if lengths[i] >= shortest:
+            break
+        del fp[(i + 1) % len(fp)]
+    return fp
+
+
 def _building(model: WireModel, b: Building, spacing: float, radius_limit: float, lam: float,
               reactive: bool, seg: float, f_mhz: float,
               taken: list, cable: list) -> None:
     fp = [np.array([x, y, 0.0]) for x, y in b.footprint_xy]
     spacing = min(spacing, MAX_GRID_SPACING)
     metal_radius = spacing / (2 * pi)
+    corners = len(fp)
+    fp = _merge_short_sides(fp, 3 * metal_radius)
+    if len(fp) < corners:
+        model.note(f"{b.id}: walls shorter than {3 * metal_radius:.2f} m were merged in the wire grid", True)
     z_min = max(0.001 * lam, 1.5 * metal_radius)  # the grid wires must clear the ground
     top = np.array([0.0, 0.0, b.eave_height_m])
     low = np.array([0.0, 0.0, z_min])
@@ -435,6 +455,56 @@ def _obstacle(model: WireModel, o: Obstacle, radius_limit: float, lam: float, re
     model.included.append({"id": o.id, "method": "MoM wire", "parts": o.type})
 
 
+def _feature(model: WireModel, f: Feature, spacing: float, radius_limit: float, lam: float, taken: list,
+             cable: list, f_mhz: float) -> None:
+    """Metal parts and reinforced-concrete balcony floors as wire grids (project specification 3.3)."""
+    metal = f.material == "metal" and f.height_m > 0
+    slab = f.type == "balcony" and f.concrete_slab and f.depth_m > 0
+    if not metal and not slab:
+        why = ("NEC-2 wires cannot represent a water volume" if f.type == "pool"
+               else f"{f.material} {f.type} without metal parts is not modelled")
+        model.excluded.append({"id": f.id, "reason": why})
+        return
+    spacing = min(spacing, MAX_GRID_SPACING)
+    z_min = max(0.001 * lam, 1.5 * spacing / (2 * pi))
+    base = max(f.base_m, z_min)
+    top = max(f.base_m + f.height_m, base + 0.2)
+    if f.type == "balcony":
+        a, b, c, d = (np.array([*q, base]) for q in balcony_outline(f))
+        runs = [(b, c), (c, d), (d, a)]  # front and sides, not the wall
+    else:
+        points = [np.array([*q, base]) for q in f.points_xy]
+        runs = list(itertools.pairwise(points + points[:1] if f.type == "pool" else points))
+    samples = np.vstack([np.linspace(p, q, 5) for p, q in runs])
+    distance = _distance_to_antenna(model, samples)
+    if distance > radius_limit:
+        model.excluded.append({"id": f.id, "reason": f"{distance:.0f} m away, outside the {radius_limit:.0f} m "
+                               "wire-grid radius"})
+        return
+    grid = _Grid()
+    up = np.array([0.0, 0.0, top - base])
+    if metal:
+        sigma = CONDUCTIVITY["steel"]
+        for p, q in runs:
+            length = float(np.linalg.norm(q - p))
+            cell = min(spacing, length)
+            grid.quad(p, q, q + up, p + up, _segments(length, spacing), _segments(top - base, spacing),
+                      min(cell, top - base) / (2 * pi) / 2, sigma)
+        model.note("metal railings, grilles and fences are steel wire frames: bars closer than the grid spacing "
+                   "are not resolved (rough estimate)", True)
+    if slab:
+        _, s, src = dielectric("reinforced_concrete", f_mhz)
+        nu = _segments(float(np.linalg.norm(b - a)), spacing)
+        nv = _segments(f.depth_m, spacing)
+        grid.quad(a, b, c, d, nu, nv, min(spacing, f.depth_m) / (2 * pi), None, 1.0 / (s * spacing * 0.2))
+        model.note(f"concrete balcony floors: loaded grid, sigma={s} S/m ({src}); rough estimate", True)
+    grid.emit(model, f.id, 0.1 * lam, taken, cable)
+    if any(w.role == f.id for w in model.wires):
+        model.included.append({"id": f.id, "method": "MoM wire grid", "parts": f.type})
+    else:
+        model.excluded.append({"id": f.id, "reason": "its wires would overlap the cable or other objects"})
+
+
 def mesh(project: Project, f_mhz: float, preset: str | None = None, objects: bool = True,
          refine: float = 1.0, design_f_mhz: float | None = None) -> WireModel:
     """Build the wire model at ``f_mhz``.
@@ -458,12 +528,14 @@ def mesh(project: Project, f_mhz: float, preset: str | None = None, objects: boo
         radius_limit = spec.grid_radius_wl * lam
         taken: list = []
         cable = [(np.array(w.start), np.array(w.end), w.radius) for w in model.wires if w.role in ("shield", "ground")]
+        for f in project.environment.features:  # before the walls: where they overlap, the metal is kept
+            _feature(model, f, spacing, radius_limit, lam, taken, cable, f_mhz)
         for b in project.environment.buildings:
             _building(model, b, spacing, radius_limit, lam, spec.reactive_dielectrics, seg, f_mhz, taken, cable)
         for o in project.environment.obstacles:
             _obstacle(model, o, radius_limit, lam, spec.reactive_dielectrics, spacing, seg)
     else:
-        for item in [*project.environment.buildings, *project.environment.obstacles]:
+        for item in [*project.environment.buildings, *project.environment.obstacles, *project.environment.features]:
             model.excluded.append({"id": item.id, "reason": "reference scenario"})
     model.note("the NEC model uses flat ground around the antenna; elevation data only changes the far field", True)
     return model

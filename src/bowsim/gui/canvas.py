@@ -18,7 +18,7 @@ AXES = {"plan": (0, 1), "front": (0, 2), "side": (1, 2)}
 COLOURS = {"building": "#8d6e63", "pv": "#1a237e", "downpipe": "#546e7a", "obstacle": "#2e7d32",
            "anchor": "#6a1b9a", "box": "#c62828", "node": "#e65100", "conductor": "#e65100", "load": "#00838f",
            "feed": "#d50000", "source": "#d50000", "cable": "#212121", "choke": "#0277bd", "radial": "#795548",
-           "shack": "#37474f"}
+           "shack": "#37474f", "feature": "#00695c", "zone": "#2e9d3a", "boundary": "#d500f9"}
 MATERIAL = {"reinforced_concrete": "#9e9e9e", "brick": "#c1694f", "wood": "#a67c52", "metal_frame": "#78909c"}
 MY_HOUSE = "#1e6fd9"
 PIXELS = 9  # pick and snap radius
@@ -114,6 +114,12 @@ class Canvas(QWidget):
                                 Qt.PenStyle.DashLine if kind == "box" else Qt.PenStyle.SolidLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             path = [self.to_screen(p) for p in self.outline(item)]
+            if kind in ("zone", "boundary") and self.projection == "plan":
+                painter.setPen(QPen(colour, 4 if selected else 2, Qt.PenStyle.DashLine))
+                if kind == "zone":
+                    painter.setBrush(QColor(46, 157, 58, 45))
+                    painter.drawPolygon(QPolygonF(path))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
             if house and self.projection == "plan":
                 painter.setBrush(QColor(30, 111, 217, 70))
                 painter.drawPolygon(QPolygonF(path))

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bowsim.schema.locator import to_latlon
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.3"
 
 XYZ = tuple[float, float, float]
 XY = tuple[float, float]
@@ -95,11 +95,35 @@ class Obstacle(Model):
         return self
 
 
+class Feature(Model):
+    """Balcony, window grille, fence or gate, pool."""
+
+    id: str
+    type: Literal["balcony", "grille", "fence", "pool"]
+    points_xy: list[XY] = Field(min_length=2, description="Balcony and grille: the two ends on the wall, "
+                                "outside on the right going from the first to the second")
+    base_m: float = Field(0.0, ge=0, description="Height of the balcony floor or window sill")
+    height_m: float = Field(1.0, ge=0, description="Railing, grille, fence or above-ground pool wall")
+    depth_m: float = Field(0.0, ge=0, description="Balcony projection, or water depth")
+    material: Literal["metal", "reinforced_concrete", "wood", "masonry"] = "metal"
+    concrete_slab: bool = Field(False, description="Reinforced-concrete balcony floor")
+    building_id: str | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> Feature:
+        if self.type == "pool" and len(self.points_xy) < 3:
+            raise ValueError(f"pool '{self.id}' needs at least 3 points")
+        if self.type in ("balcony", "grille") and len(self.points_xy) != 2:
+            raise ValueError(f"{self.type} '{self.id}' needs exactly 2 points")
+        return self
+
+
 class Environment(Model):
     ground_type: Ground = Ground()
     dem_geotiff_path: str | None = None
     buildings: list[Building] = []
     obstacles: list[Obstacle] = []
+    features: list[Feature] = []
 
 
 class Anchor(Model):
@@ -116,9 +140,19 @@ class Box(Model):
     max_xyz: XYZ
 
 
+class Zone(Model):
+    """Ground or roof area where antenna supports may stand."""
+
+    id: str
+    points_xy: list[XY] = Field(min_length=3)
+    max_height_m: float = Field(10.0, gt=0, description="Highest antenna point above ground")
+
+
 class Constraints(Model):
     anchors: list[Anchor] = []
     forbidden_boxes_3d: list[Box] = []
+    zones: list[Zone] = []
+    boundary_xy: list[XY] = Field([], description="Property boundary; empty means no limit")
 
 
 class Choke(Model):
@@ -293,9 +327,12 @@ class Antenna(Model):
 
 
 class AdvisorConfig(Model):
-    """Stored for round-tripping; the Advisor itself belongs to milestone M4."""
+    """What the Antenna Advisor is asked to find."""
 
     target_bands_m: list[int] = [80, 40, 20, 15, 10]
+    priority_bands: list[int] = []
+    min_wire_height_m: float = Field(2.5, ge=0.5)
+    effort: Literal["quick", "normal", "thorough"] = "normal"
     family_priorities: list[str] = []
     mode_weights: dict[str, float] = {}
     dx_azimuths_deg: list[float] = []
@@ -333,7 +370,19 @@ def _from_1_0(data: dict) -> dict:
     return data
 
 
-MIGRATIONS = {"0.9": _from_0_9, "1.0": _from_1_0}
+def _from_1_1(data: dict) -> dict:
+    """1.2 adds balconies, grilles, fences and pools."""
+    data["schema_version"] = "1.2"
+    return data
+
+
+def _from_1_2(data: dict) -> dict:
+    """1.3 adds antenna areas, the property boundary and advisor settings."""
+    data["schema_version"] = "1.3"
+    return data
+
+
+MIGRATIONS = {"0.9": _from_0_9, "1.0": _from_1_0, "1.1": _from_1_1, "1.2": _from_1_2}
 
 
 def migrate(data: dict) -> dict:

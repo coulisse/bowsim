@@ -14,7 +14,7 @@ from bowsim.gui.stations import StationList
 from bowsim.schema.models import Project
 from bowsim.schema.station import Library, Station
 
-STATION_TOOLS = {"origin", "building", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
+STATION_TOOLS = {"origin", "zone", "boundary", "building", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
 ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "resistor", "source", "stub", "choke", "radial"}
 STATION_LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "station")
 ANTENNA_LAYERS = ("antenna", "cable")
@@ -51,8 +51,8 @@ class Workspaces:
         self.station_action.setChecked(station)
         self.antenna_action.setChecked(not station)
         self.save_station_action.setEnabled(station)
-        self.results_panel.setVisible(not station)  # nothing to simulate: the room goes to the map
-        self.antenna_tool_bar.setVisible(not station)
+        self.area.set_group_visible("results", not station)  # nothing to simulate: the room goes to the map
+        self.palette.refresh()
         hidden = set(ANTENNA_LAYERS) if station else set()
         locked = set(STATION_LAYERS) if linked else set()
         key = (station, linked)

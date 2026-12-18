@@ -30,11 +30,16 @@ def shift(project: Project, dx: float, dy: float) -> None:
         b.footprint_xy = [move(v) for v in b.footprint_xy]
         b.downpipes_xy = [move(v) for v in b.downpipes_xy]
         b.roof.pv_polygons_3d = [[move(v) for v in poly] for poly in b.roof.pv_polygons_3d]
+    for f in project.environment.features:
+        f.points_xy = [move(v) for v in f.points_xy]
     for o in project.environment.obstacles:
         o.base_xyz = move(o.base_xyz) if o.base_xyz else None
         o.path_xyz = [move(v) for v in o.path_xyz]
     for a in project.constraints.anchors:
         a.xyz = move(a.xyz)
+    for zone in project.constraints.zones:
+        zone.points_xy = [move(v) for v in zone.points_xy]
+    project.constraints.boundary_xy = [move(v) for v in project.constraints.boundary_xy]
     for box in project.constraints.forbidden_boxes_3d:
         box.min_xyz, box.max_xyz = move(box.min_xyz), move(box.max_xyz)
     project.rf_station.shack_xyz = move(project.rf_station.shack_xyz)

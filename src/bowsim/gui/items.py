@@ -16,14 +16,16 @@ from bowsim.schema.models import (
     Choke,
     Coax,
     Conductor,
+    Feature,
     LumpedLoad,
     Node,
     Obstacle,
     Project,
     Radial,
+    Zone,
 )
 
-LAYER_OF = {"building": "buildings", "pv": "buildings", "downpipe": "buildings", "obstacle": "obstacles",
+LAYER_OF = {"building": "buildings", "pv": "buildings", "downpipe": "buildings", "zone": "anchors", "boundary": "anchors", "feature": "buildings", "obstacle": "obstacles",
             "anchor": "anchors", "box": "forbidden", "node": "antenna", "conductor": "antenna", "load": "antenna",
             "feed": "antenna", "source": "antenna", "cable": "cable", "choke": "cable", "radial": "cable",
             "shack": "station"}
@@ -73,6 +75,15 @@ def items(project: Project) -> list[Item]:
             out.append(Item(("pv", (b.id, i)), [_p(*q) for q in poly], True, label="PV"))
         for i, (x, y) in enumerate(b.downpipes_xy):
             out.append(Item(("downpipe", (b.id, i)), [_p(x, y, 0)], height=b.eave_height_m))
+    for f in env.features:
+        out.append(Item(("feature", f.id), [_p(x, y, f.base_m) for x, y in f.points_xy], f.type == "pool",
+                        label=f.id, height=f.height_m))
+    for zone in project.constraints.zones:
+        out.append(Item(("zone", zone.id), [_p(x, y, 0) for x, y in zone.points_xy], True,
+                        label=f"{zone.id} (max {zone.max_height_m:g} m)", height=zone.max_height_m))
+    if project.constraints.boundary_xy:
+        out.append(Item(("boundary", 0), [_p(x, y, 0) for x, y in project.constraints.boundary_xy], True,
+                        label="boundary"))
     for o in env.obstacles:
         points = [_p(*q) for q in o.path_xyz] if o.type == "overhead_line" else [_p(*o.base_xyz)]
         out.append(Item(("obstacle", o.id), points, label=o.id, height=o.height_m))
@@ -120,7 +131,8 @@ def model_of(project: Project, ref):
     kind, key = ref
     env, antenna, station = project.environment, project.antenna, project.rf_station
     collections = {"building": env.buildings, "obstacle": env.obstacles, "anchor": project.constraints.anchors,
-                   "box": project.constraints.forbidden_boxes_3d, "node": antenna.nodes,
+                   "box": project.constraints.forbidden_boxes_3d, "node": antenna.nodes, "feature": env.features,
+                   "zone": project.constraints.zones,
                    "conductor": antenna.conductors, "load": antenna.lumped_loads}
     if kind in collections:
         return next(o for o in collections[kind] if o.id == key)
@@ -147,6 +159,12 @@ def set_vertex(project: Project, ref, index: int, xyz: np.ndarray, anchor_id: st
         next(b for b in project.environment.buildings if b.id == key[0]).roof.pv_polygons_3d[key[1]][index] = value
     elif kind == "downpipe":
         next(b for b in project.environment.buildings if b.id == key[0]).downpipes_xy[key[1]] = value[:2]
+    elif kind == "zone":
+        model_of(project, ref).points_xy[index] = value[:2]
+    elif kind == "boundary":
+        project.constraints.boundary_xy[index] = value[:2]
+    elif kind == "feature":
+        model_of(project, ref).points_xy[index] = value[:2]
     elif kind == "obstacle":
         o = model_of(project, ref)
         if o.type == "overhead_line":
@@ -187,10 +205,13 @@ def set_vertex(project: Project, ref, index: int, xyz: np.ndarray, anchor_id: st
 def delete(project: Project, ref) -> None:
     kind, key = ref
     env, antenna, station = project.environment, project.antenna, project.rf_station
-    if kind in ("building", "obstacle", "anchor", "box", "load"):
+    if kind in ("building", "obstacle", "anchor", "box", "load", "feature", "zone"):
         collection = {"building": env.buildings, "obstacle": env.obstacles, "anchor": project.constraints.anchors,
-                      "box": project.constraints.forbidden_boxes_3d, "load": antenna.lumped_loads}[kind]
+                      "box": project.constraints.forbidden_boxes_3d, "load": antenna.lumped_loads,
+                      "feature": env.features, "zone": project.constraints.zones}[kind]
         collection.remove(model_of(project, ref))
+        if kind == "building":
+            env.features = [f for f in env.features if f.building_id != key]
         if kind == "anchor":
             for n in antenna.nodes:
                 if n.anchor_id == key:
@@ -198,6 +219,8 @@ def delete(project: Project, ref) -> None:
     elif kind in ("pv", "downpipe"):
         b = next(b for b in env.buildings if b.id == key[0])
         del (b.roof.pv_polygons_3d if kind == "pv" else b.downpipes_xy)[key[1]]
+    elif kind == "boundary":
+        project.constraints.boundary_xy = []
     elif kind == "choke":
         del station.coax.chokes[key]
     elif kind == "radial":
@@ -236,6 +259,9 @@ def transform(project: Project, refs, offset, angle_deg: float = 0.0, copy: bool
             expanded.append(r)
     if not expanded:
         raise ValueError("nothing movable is selected")
+    if not copy:  # balconies and grilles follow their building
+        buildings = {r[1] for r in expanded if r[0] == "building"}
+        expanded += [("feature", f.id) for f in project.environment.features if f.building_id in buildings]
     centre = np.mean([p for r in expanded for p in scene[r].points], axis=0)
     a = radians(angle_deg)
     rotation = np.array([[cos(a), -sin(a), 0], [sin(a), cos(a), 0], [0, 0, 1]])
@@ -258,7 +284,7 @@ def _copy(project: Project, refs, move) -> None:
     node_map: dict[str, str] = {}
     for ref in refs:
         kind, _ = ref
-        if kind not in ("building", "obstacle", "anchor", "box", "conductor"):
+        if kind not in ("building", "obstacle", "anchor", "box", "conductor", "feature"):
             raise ValueError(f"a {kind} cannot be copied")
         source = model_of(project, ref)
         clone = source.model_copy(deep=True)
@@ -284,6 +310,11 @@ def _copy(project: Project, refs, move) -> None:
             clone.roof.pv_polygons_3d = [[point(p) for p in poly] for poly in source.roof.pv_polygons_3d]
             clone.is_host = False
             env.buildings.append(clone)
+        elif kind == "feature":
+            clone.id = next_id(f"{source.type}_", [f.id for f in env.features])
+            clone.points_xy = [point(p) for p in source.points_xy]
+            clone.building_id = None
+            env.features.append(clone)
         elif kind == "obstacle":
             clone.id = next_id(f"{source.type}_", [o.id for o in env.obstacles])
             clone.base_xyz = point(source.base_xyz) if source.base_xyz else None
@@ -301,6 +332,25 @@ def _copy(project: Project, refs, move) -> None:
 
 
 # --- creation -----------------------------------------------------------------
+
+def add_feature(project: Project, kind: str, points) -> tuple:
+    """A fence (also a gate) or a pool drawn in plan view."""
+    name = next_id(f"{kind}_", [f.id for f in project.environment.features])
+    sizes = {"fence": {"height_m": 1.8}, "pool": {"height_m": 0.0, "depth_m": 1.5, "material": "masonry"}}[kind]
+    project.environment.features.append(Feature(id=name, type=kind, points_xy=[tuple(p) for p in points], **sizes))
+    return ("feature", name)
+
+
+def add_zone(project: Project, points, max_height: float) -> tuple:
+    name = next_id("area_", [z.id for z in project.constraints.zones])
+    project.constraints.zones.append(Zone(id=name, points_xy=[tuple(p) for p in points], max_height_m=max_height))
+    return ("zone", name)
+
+
+def set_boundary(project: Project, points) -> tuple:
+    project.constraints.boundary_xy = [tuple(p) for p in points]
+    return ("boundary", 0)
+
 
 def add_building(project: Project, footprint, eave: float) -> tuple:
     name = next_id("building_", [b.id for b in project.environment.buildings])

@@ -11,14 +11,26 @@
 - Saved stations shared by antenna projects, with separate Station and Antenna workspaces.
 - Position picker with a full-size map and address search.
 - Building editor with draggable 3D handles: corners, walls, height, ridge, extra rectangular bodies.
+- M4: Antenna Advisor with antenna areas, property boundary, ranking and build sheets (project schema 1.3).
+- Balconies, window grilles, fences or gates, and pools (project schema 1.2).
 - The building under the station is marked as the user's house and highlighted.
+
+- Station altitude above sea level from the elevation data, editable (`Station > Altitude above sea level…`).
+- Pattern view with the relief section, the terrain skyline and the sector hidden by hills; Terrain view with a
+  relief map; both state whether terrain was used.
 
 ### Fixed
 - Returning to the Antenna workspace with an unlinked file now offers the station just edited.
 - Moving the station by less than 1 km no longer discards imported buildings and elevation.
+- The antenna search keeps wires far enough from walls, and tries the next design when the best one fails the
+  detailed check.
 - A cable leaving a building no longer makes the simulation fail with a wire collision.
 - Adjoining buildings no longer produce overlapping wires in the NEC model.
 
 ### Changed
+- Main window: one large working area with switchable views (plan/map, 3D, front, side, results), optional second
+  view side by side, a grouped tool palette, a single toolbar and menus grouped by task. Results are views of the
+  working area instead of a separate panel.
+- Moving the station within the same site keeps its altitude.
 - Project schema 1.1 (optional link to a saved station); 1.0 files are migrated on load.
 - 3D view: map-like mouse controls and a sharp map around the point looked at.

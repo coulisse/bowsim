@@ -68,6 +68,43 @@ def beamwidth(angle: np.ndarray, gain: np.ndarray, periodic: bool) -> float | No
     return float(total)
 
 
+def antenna_height(scenario) -> float:
+    """Mean height of the radiating wires above the local ground (project frame, z = 0)."""
+    index = [i for i, role in enumerate(scenario.segment_role) if role == "antenna"]
+    return float(scenario.segment_ends[index, :, 2].mean()) if index else 0.0
+
+
+def horizon_angle(distance: np.ndarray, height: np.ndarray, antenna_m: float) -> tuple[float, float]:
+    """Elevation of the terrain skyline seen from the antenna, with the distance where it occurs.
+
+    Plain geometry on the profile used by the simulation (no Earth curvature); negative when everything
+    lies below the antenna.
+    """
+    ahead = distance > 1.0
+    if not ahead.any():
+        return 0.0, 0.0
+    angle = np.degrees(np.arctan2(height[ahead] - antenna_m, distance[ahead]))
+    best = int(np.argmax(angle))
+    return float(angle[best]), float(distance[ahead][best])
+
+
+def nearest_profile(profiles: dict, azimuth: float) -> tuple[float, tuple[np.ndarray, np.ndarray]]:
+    key = min(profiles, key=lambda a: abs((a - azimuth + 180) % 360 - 180))
+    return key, profiles[key]
+
+
+def terrain_status(window, scenario) -> str:
+    """Say plainly whether the pattern includes the surrounding relief, and if not, why."""
+    if scenario.terrain_profiles:
+        step = np.diff(sorted(scenario.terrain_profiles))
+        radius = max(p[0][-1] for p in scenario.terrain_profiles.values()) / 1000
+        return (f"Terrain: INCLUDED. Elevation profiles every {step[0]:g}° out to {radius:g} km "
+                "(2.5-D, no Earth curvature). The dashed curves are the same antenna over flat ground.")
+    if not window.doc.project.environment.dem_geotiff_path:
+        return "Terrain: NOT included. No elevation data is loaded (Station > Download terrain and buildings)."
+    return "Terrain: NOT included. The draft preset uses flat ground; use balanced or high_accuracy."
+
+
 class Chart(QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -76,13 +113,14 @@ class Chart(QWidget):
         self.layout_.addLayout(self.bar)
         self.figure = Figure(layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
-        self.canvas.setMinimumHeight(200)
+        self.canvas.setMinimumHeight(320)
         self.layout_.addWidget(self.canvas, 1)
         self.rows: list[list] = []  # data of the last drawing, for CSV export
         for text, slot in (("Export PNG/SVG…", self.export_image), ("Export CSV…", self.export_csv)):
             button = QPushButton(text)
             button.clicked.connect(slot)
             self.bar.addWidget(button)
+        self.bar.addStretch(1)
 
     def export_image(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export chart", "chart.png", "Images (*.png *.svg)")
@@ -124,24 +162,22 @@ class PatternChart(Chart):
         pin.clicked.connect(window.pin_results)
         controls.addWidget(pin)
         self.layout_.insertLayout(1, controls)
-        # Plot on the left, series list and numeric read-outs on the right.
+        # Plot above, series list and numeric read-outs below: the plot keeps the whole width.
         self.info = QLabel()
         self.info.setWordWrap(True)
         self.info.setAlignment(Qt.AlignmentFlag.AlignTop)
         notes = QScrollArea()
         notes.setWidgetResizable(True)
         notes.setWidget(self.info)
-        side = QVBoxLayout()
-        side.addWidget(self.series, 1)
-        side.addWidget(notes, 3)
-        panel = QWidget()
-        panel.setLayout(side)
-        panel.setFixedWidth(330)
+        self.series.setMaximumWidth(220)
         row = QHBoxLayout()
-        self.layout_.removeWidget(self.canvas)
-        row.addWidget(self.canvas, 1)
-        row.addWidget(panel)
-        self.layout_.addLayout(row, 1)
+        row.addWidget(self.series)
+        row.addWidget(notes, 1)
+        panel = QWidget()
+        panel.setLayout(row)
+        panel.setFixedHeight(120)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.layout_.addWidget(panel)
         for slider in (self.elevation, self.azimuth):
             slider.valueChanged.connect(lambda _: (self.draw(), self.angles_changed.emit()))
         for check in (self.reference, self.difference):
@@ -169,10 +205,18 @@ class PatternChart(Chart):
         self.elevation_label.setText(f"Elevation {elevation}°")
         self.azimuth_label.setText(f"Azimuth {azimuth}°")
         self.figure.clear()
-        left = self.figure.add_subplot(1, 2, 1, projection="polar")
-        right = self.figure.add_subplot(1, 2, 2, projection="polar")
         chosen = [s for i, s in enumerate(self.available())
                   if i < self.series.count() and self.series.item(i).checkState() == Qt.CheckState.Checked]
+        current = self.window_.current_result()
+        profiles = current.full.terrain_profiles if current is not None else None
+        if profiles:
+            grid = self.figure.add_gridspec(2, 2, height_ratios=[3, 2])
+            left = self.figure.add_subplot(grid[0, 0], projection="polar")
+            right = self.figure.add_subplot(grid[0, 1], projection="polar")
+            section, skyline = self.figure.add_subplot(grid[1, 0]), self.figure.add_subplot(grid[1, 1])
+        else:
+            left = self.figure.add_subplot(1, 2, 1, projection="polar")
+            right = self.figure.add_subplot(1, 2, 2, projection="polar")
         difference = self.difference.isChecked()
         self.rows = [["series", "cut", "angle_deg", "gain_db"]]
         notes, curves = [], []
@@ -208,14 +252,74 @@ class PatternChart(Chart):
         right.set_thetamin(0)
         right.set_thetamax(180)
         right.set_title(f"Elevation cut, azimuth {azimuth}° / {(azimuth + 180) % 360}°", fontsize=10)
+        ceiling = (top + 2) if not difference else max(top, 1) + 1
         for axis in (left, right):
-            axis.set_rlim(floor, (top + 2) if not difference else max(top, 1) + 1)
+            axis.set_rlim(floor, ceiling)
+        if profiles:
+            self._terrain_panels(profiles, current.full, azimuth, right, (floor, ceiling), section, skyline)
         if curves:
             self.figure.legend(*left.get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=8)
         for name, r in chosen:
             notes.append(f"{name}: maximum gain {r.full.max_gain_dbi:.2f} dBi, take-off angle {r.full.takeoff_deg:.0f}°")
-        self.info.setText("\n".join(notes))
+        if current is not None:
+            notes.insert(0, terrain_status(self.window_, current.full))
+        self.info.setText("\n\n".join(notes))
         self.canvas.draw_idle()
+
+
+    def _terrain_panels(self, profiles, scenario, azimuth, polar, limits, section, skyline) -> None:
+        """Relief along the chosen azimuth, the skyline all round, and the blocked sector on the elevation cut."""
+        origin = self.window_.doc.project.project_meta.origin_wgs84
+        base = origin.alt_m if origin else 0.0
+        height = antenna_height(scenario)
+        key, blocked = draw_section(section, profiles, azimuth, base, height)
+        azimuths = np.array(sorted(profiles))
+        angles = np.array([horizon_angle(*sides_of(profiles[a])[0], height)[0] for a in azimuths])
+        skyline.fill_between(azimuths, 0, np.maximum(angles, 0), color="#a1887f")
+        skyline.plot(azimuths, angles, color="#5d4037", linewidth=1)
+        skyline.axvline(key, color="#d50000", linewidth=1)
+        skyline.set_xlim(0, 360)
+        skyline.set_xlabel("Azimuth (°)", fontsize=8)
+        skyline.set_ylabel("Skyline elevation (°)", fontsize=8)
+        skyline.set_title("Terrain horizon seen from the antenna", fontsize=10)
+        skyline.tick_params(labelsize=8)
+        self.rows += [["terrain skyline", "azimuth_deg", "elevation_deg"],
+                      *[("", float(a), float(e)) for a, e in zip(azimuths, angles)]]
+        # Sector hidden by the terrain on the elevation cut: 0..h1 on the chosen side, 180-h2..180 on the other.
+        for start, stop in ((0.0, blocked[0]), (180.0 - blocked[1], 180.0)):
+            if stop - start > 0.2:
+                theta = np.radians(np.linspace(start, stop, 30))
+                polar.fill_between(theta, limits[0], limits[1], color="0.55", alpha=0.45, linewidth=0)
+
+
+def draw_section(axis, profiles: dict, azimuth: float, base: float, height: float) -> tuple[float, list[float]]:
+    """Relief along the profile nearest to ``azimuth``; returns that azimuth and the skyline angle on both sides."""
+    key, (d, h) = nearest_profile(profiles, azimuth)
+    axis.fill_between(d / 1000, base + min(h.min(), 0) - 20, base + h, color="#a1887f", alpha=0.8)
+    axis.plot(d / 1000, base + h, color="#5d4037", linewidth=1)
+    axis.plot([0], [base + height], "o", color="#d50000", label=f"antenna, {height:.1f} m above ground")
+    blocked = []
+    for row, ((distance, ground), label, sign) in enumerate(zip(sides_of((d, h)), (f"azimuth {key:g}°",
+                                                                                   f"azimuth {(key + 180) % 360:g}°"), (1, -1))):
+        angle, at = horizon_angle(distance, ground, height)
+        blocked.append(angle)
+        if angle > 0:
+            axis.plot([0, sign * at / 1000], [base + height, base + height + at * np.tan(np.radians(angle))],
+                      "--", color="#d50000", linewidth=0.9)
+        axis.text(0.02, 0.97 - 0.09 * row, f"skyline {angle:+.1f}° towards {label}", fontsize=7, va="top",
+                  transform=axis.transAxes)
+    axis.set_xlabel(f"Distance along azimuth {key:g}° (+) / {(key + 180) % 360:g}° (−), km", fontsize=8)
+    axis.set_ylabel("Altitude above sea level (m)", fontsize=8)
+    axis.set_title(f"Relief (station altitude {base:g} m)", fontsize=10)
+    axis.legend(fontsize=7, loc="lower right")
+    axis.tick_params(labelsize=8)
+    return key, blocked
+
+
+def sides_of(profile: tuple[np.ndarray, np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The two halves of a profile through the station, each with increasing distance from it."""
+    d, h = profile
+    return [(d[d > 0], h[d > 0]), (-d[d < 0][::-1], h[d < 0][::-1])]
 
 
 class LineChart(Chart):
@@ -229,22 +333,51 @@ class LineChart(Chart):
         self.figure.clear()
         results = self.window_.results
         self.rows = []
-        if results:
+        if results and self.kind == "terrain":
+            self._terrain(results)
+        elif results:
             getattr(self, f"_{self.kind}")(self.figure.add_subplot(), results)
         self.canvas.draw_idle()
 
-    def _terrain(self, axis, results) -> None:
-        profiles = self.window_.current_result().full.terrain_profiles
+    def _terrain(self, results) -> None:
+        current = self.window_.current_result()
+        profiles = current.full.terrain_profiles
         if not profiles:
-            axis.text(0.5, 0.5, "The current result uses flat ground", ha="center", transform=axis.transAxes)
+            axis = self.figure.add_subplot()
+            axis.axis("off")
+            axis.text(0.5, 0.5, terrain_status(self.window_, current.full), ha="center", va="center", wrap=True,
+                      transform=axis.transAxes)
             return
-        wanted = self.window_.cut_angles()[1]
-        azimuth = min(profiles, key=lambda a: abs((a - wanted + 180) % 360 - 180))
-        d, h = profiles[azimuth]
-        axis.plot(d[d >= 0], h[d >= 0])
-        axis.set_xlabel(f"Distance towards azimuth {azimuth:g}° (m)")
-        axis.set_ylabel("Height (m)")
-        self.rows = [["distance_m", "height_m"], *[(float(a), float(b)) for a, b in zip(d, h) if a >= 0]]
+        origin = self.window_.doc.project.project_meta.origin_wgs84
+        base = origin.alt_m if origin else 0.0
+        azimuth = self.window_.cut_angles()[1]
+        dem = self.window_.dem()
+        grid = self.figure.add_gridspec(2 if dem else 1, 1, height_ratios=[3, 2] if dem else [1])
+        section = self.figure.add_subplot(grid[-1, 0])
+        key, _ = draw_section(section, profiles, azimuth, base, antenna_height(current.full))
+        _, (d, h) = nearest_profile(profiles, azimuth)
+        self.rows = [["distance_m", "altitude_m"], *[(float(a), float(base + b)) for a, b in zip(d, h)]]
+        if dem is None:
+            return
+        radius = max(p[0][-1] for p in profiles.values())
+        axis = self.figure.add_subplot(grid[0, 0])
+        x = np.linspace(-radius, radius, 181)
+        xx, yy = np.meshgrid(x, x)
+        covered = np.isfinite(dem.altitude(xx.ravel(), yy.ravel())).reshape(xx.shape)
+        relief = np.where(covered, base + dem.height(xx.ravel(), yy.ravel()).reshape(xx.shape), np.nan)
+        image = axis.pcolormesh(xx / 1000, yy / 1000, relief, cmap="terrain", shading="auto")
+        axis.contour(xx / 1000, yy / 1000, relief, levels=12, colors="k", linewidths=0.3, alpha=0.5)
+        self.figure.colorbar(image, ax=axis, label="Altitude (m)", shrink=0.85)
+        a = np.radians(key)
+        axis.plot([-radius * np.sin(a) / 1000, radius * np.sin(a) / 1000],
+                  [-radius * np.cos(a) / 1000, radius * np.cos(a) / 1000], color="#d50000", linewidth=1)
+        axis.plot([0], [0], "o", color="#d50000")
+        axis.set_aspect("equal")
+        axis.set_xlabel("East (km)", fontsize=8)
+        axis.set_ylabel("North (km)", fontsize=8)
+        axis.set_title("Relief around the station as the simulation sees it (flat within 60 m of the station)",
+                       fontsize=9)
+        axis.tick_params(labelsize=8)
 
     def _swr(self, axis, results) -> None:
         f = [r.f_mhz for r in results]

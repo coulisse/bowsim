@@ -1,0 +1,330 @@
+"""Antenna Advisor (FR-06): fit antenna families into the allowed places and rank the results.
+
+The score is a ranking aid, not a physical quantity: the mean realised gain (dBi) towards the
+wanted elevations, minus penalties for SWR above the tolerance and for current on the coax shield.
+Impedances, currents and gains themselves come from NEC-2 through ``simulate.evaluate``.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from functools import partial
+from math import log2, sqrt
+
+import numpy as np
+from scipy.optimize import differential_evolution
+
+from bowsim.advisor.placement import violation
+from bowsim.antenna import templates
+from bowsim.core_em.engine import Cancelled, EngineError, Nec2ppEngine
+from bowsim.core_em.simulate import Scenario, average_gain, evaluate
+from bowsim.schema.catalogues import BANDS
+from bowsim.schema.models import Antenna, Coax, Project
+
+FAMILIES = {"dipole": "Dipole", "dipole_inv_v": "Inverted V", "fan_dipole": "Fan dipole", "efhw": "End-fed half wave",
+            "ocf_windom": "Off-centre fed (Windom)", "random_wire": "Random wire with unun",
+            "delta_loop": "Delta loop", "horizontal_loop": "Horizontal loop",
+            "vertical_radials": "Vertical with radials", "directional": "2-3 element beam"}
+EFFORT = {"quick": (10, 4), "normal": (20, 9), "thorough": (30, 19)}  # candidates per generation, generations
+RATIOS = {"efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
+SEARCH_PRESET, CHECK_PRESET = "draft", "balanced"
+INFEASIBLE = 1000.0
+
+
+@dataclass
+class BandScore:
+    band: int
+    f_mhz: float
+    swr: float
+    gain_dx_dbi: float
+    gain_nvis_dbi: float
+    efficiency: float
+    common_mode_a: float
+    score: float
+
+
+@dataclass
+class Candidate:
+    family: str
+    params: dict[str, float]
+    position: tuple[float, float, float]
+    antenna: Antenna
+    coax: Coax
+    score: float
+    bands: list[BandScore]
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Outcome:
+    candidates: list[Candidate]
+    rejected: dict[str, str]  # family -> why there is no result
+
+
+def families(project: Project) -> list[str]:
+    return [f for f in (project.advisor_config.family_priorities or FAMILIES) if f in FAMILIES]
+
+
+def band_weights(project: Project) -> dict[int, float]:
+    cfg = project.advisor_config
+    return {b: 2.0 if b in cfg.priority_bands else 1.0 for b in cfg.target_bands_m}
+
+
+def cable_to(project: Project, feed: np.ndarray) -> Coax:
+    """A route from the shack: level run to the foot of the feedpoint, then straight up."""
+    start = np.array(project.rf_station.shack_xyz, float)
+    foot = np.array([feed[0], feed[1], start[2]])
+    path = [start]
+    if np.linalg.norm(foot - start) > 0.5:
+        path.append(foot)
+    path.append(feed)
+    old = project.rf_station.coax or Coax(path_xyz=[(0, 0, 0), (0, 0, 1)])
+    return old.model_copy(update={"path_xyz": [tuple(round(float(v), 3) for v in p) for p in path], "chokes": []})
+
+
+def with_antenna(project: Project, antenna: Antenna, coax: Coax) -> Project:
+    out = project.model_copy(deep=True)
+    out.antenna, out.rf_station.coax = antenna, coax
+    return out
+
+
+# --- variables ----------------------------------------------------------------
+
+def bounds(project: Project, family: str) -> list[tuple[float, float]]:
+    """x, y, z of the feedpoint, a site selector, then the template parameters."""
+    points = [p for z in project.constraints.zones for p in z.points_xy] \
+        + [a.xyz[:2] for a in project.constraints.anchors]
+    low, high = np.min(points, axis=0), np.max(points, axis=0) + 0.01
+    top = max([z.max_height_m for z in project.constraints.zones]
+              + [a.xyz[2] + a.max_mast_add_m for a in project.constraints.anchors])
+    bottom = 0.5 if family == "vertical_radials" else project.advisor_config.min_wire_height_m
+    sites = len([a for a in project.constraints.anchors if a.allow_feedpoint])
+    return [(float(low[0]), float(high[0])), (float(low[1]), float(high[1])), (bottom, max(top, bottom + 0.1)),
+            (-float(max(sites, 1)), float(sites))] \
+        + [(p.low, p.high) for p in templates.TEMPLATES[family].params.values()]
+
+
+def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, float], Antenna]:
+    position = np.array(x[:3], float)
+    anchors = [a for a in project.constraints.anchors if a.allow_feedpoint]
+    if anchors and x[3] >= 0:  # the feedpoint hangs from an anchor
+        a = anchors[min(int(x[3]), len(anchors) - 1)]
+        position = np.array([a.xyz[0], a.xyz[1], min(position[2], a.xyz[2] + a.max_mast_add_m)])
+    values = dict(zip(templates.TEMPLATES[family].params, (float(v) for v in x[4:]), strict=True))
+    for name in ("radials", "elements"):
+        if name in values:
+            values[name] = float(round(values[name]))
+    if family in RATIOS:
+        values["ratio"] = min(RATIOS[family], key=lambda r: abs(r - values["ratio"]))
+    values = {k: round(v, 2) for k, v in values.items()}
+    position = np.round(position, 2)
+    return position, values, templates.build(family, tuple(position), **values)
+
+
+def feasible_start(project: Project, family: str, count: int, rng: np.random.Generator,
+                   tries: int = 6000) -> np.ndarray | None:
+    """Random designs that fit the site, the closest misses filling up; None if nothing fits."""
+    limits = np.array(bounds(project, family))
+    found, misses = [], []
+    for _ in range(tries):
+        x = limits[:, 0] + rng.random(len(limits)) * (limits[:, 1] - limits[:, 0])
+        error = violation(project, decode(project, family, x)[2], project.advisor_config.min_wire_height_m)
+        if error == 0:
+            found.append(x)
+            if len(found) == count:
+                return np.array(found)
+        elif len(misses) < count or error < misses[-1][0]:
+            misses.append((error, len(misses), x))
+            misses = sorted(misses, key=lambda m: m[0])[:count]
+    if not found:
+        return None
+    return np.array((found + [m[2] for m in misses] + found * count)[:max(count, 5)])
+
+
+# --- score --------------------------------------------------------------------
+
+def mean_gain_dbi(pattern: np.ndarray, low: float, high: float, azimuths=()) -> float:
+    """Mean realised power gain between two elevations, over all or some azimuths."""
+    rows = (pattern[:, 1] >= low) & (pattern[:, 1] <= high)
+    if azimuths:
+        step = np.diff(np.unique(pattern[:, 0])).min()
+        near = np.zeros(len(pattern), bool)
+        for az in azimuths:
+            near |= np.abs((pattern[:, 0] - az + 180) % 360 - 180) <= max(15.0, step / 2)
+        rows &= near
+    gain = pattern[rows, 4]
+    power = np.where(gain <= -900, 0.0, 10 ** (gain / 10))
+    return float(10 * np.log10(max(power.mean(), 1e-6)))
+
+
+def band_score(project: Project, band: int, f_mhz: float, s: Scenario) -> BandScore:
+    cfg = project.advisor_config
+    dx_weight = cfg.mode_weights.get("dx", 0.5)
+    nvis_weight = cfg.mode_weights.get("nvis", 0.5)
+    dx = mean_gain_dbi(s.pattern, 5, 20, cfg.dx_azimuths_deg)
+    nvis = mean_gain_dbi(s.pattern, 60, 90)
+    swr = s.swr_shack
+    score = (dx_weight * dx + nvis_weight * nvis) / max(dx_weight + nvis_weight, 1e-9)
+    if project.rf_station.atu.location == "none":  # with a tuner its losses are already in the gain
+        score -= 6.0 * max(0.0, log2(swr / cfg.max_swr))
+    matched_current = sqrt(project.rf_station.tx_power_w / 50.0)
+    score -= cfg.cmc_penalty_weight * 6.0 * min(s.max_common_mode_a / matched_current, 1.0)
+    return BandScore(band, f_mhz, swr, dx, nvis, s.efficiency, s.max_common_mode_a, float(score))
+
+
+def total(project: Project, bands: list[BandScore]) -> float:
+    weights = band_weights(project)
+    return float(sum(weights[b.band] * b.score for b in bands) / sum(weights[b.band] for b in bands))
+
+
+def usable_bands(project: Project, bands: list[BandScore]) -> list[int]:
+    """Bands the radio can use: within the accepted SWR, or any band when there is a tuner."""
+    tuner = project.rf_station.atu.location != "none"
+    return [b.band for b in bands if tuner or b.swr <= project.advisor_config.max_swr]
+
+
+def rank(project: Project, c: Candidate) -> tuple[float, float]:
+    """Usable bands (priority ones counting double) come before the score."""
+    weights = band_weights(project)
+    return sum(weights[b] for b in usable_bands(project, c.bands)), c.score
+
+
+def centre(band: int) -> float:
+    return round(sum(BANDS[band]) / 2, 4)
+
+
+def _assess_band(band: int, project: Project, preset: str, executable: str) -> BandScore:
+    scenario = evaluate(project, centre(band), Nec2ppEngine(executable), preset)
+    return band_score(project, band, centre(band), scenario)
+
+
+def assess(project: Project, preset: str, executable: str, mapper=map) -> list[BandScore]:
+    """Every target band at its centre frequency."""
+    job = partial(_assess_band, project=project, preset=preset, executable=executable)
+    return list(mapper(job, project.advisor_config.target_bands_m))
+
+
+def _cost(x: np.ndarray, project: Project, family: str, executable: str) -> float:
+    position, _, antenna = decode(project, family, x)
+    error = violation(project, antenna, project.advisor_config.min_wire_height_m)
+    if error > 0:
+        return INFEASIBLE + error
+    try:
+        trial = with_antenna(project, antenna, cable_to(project, position))
+        return -total(project, assess(trial, SEARCH_PRESET, executable))
+    except (ValueError, EngineError):  # a geometry NEC cannot model
+        return 2 * INFEASIBLE
+
+
+# --- search -------------------------------------------------------------------
+
+def search(project: Project, workers: int | None = None, executable: str | None = None, progress=None,
+           cancel=None) -> Outcome:
+    """Optimise every family, then check the best of each with the balanced preset.
+
+    ``progress(done, total, text)`` is called between generations; ``cancel`` is a threading.Event.
+    """
+    if not project.constraints.zones and not project.constraints.anchors:
+        raise ValueError("define where the antenna may go first: draw an antenna area or anchor points "
+                         "in the Station workspace")
+    if not project.advisor_config.target_bands_m:
+        raise ValueError("choose at least one band")
+    executable = Nec2ppEngine(executable).executable
+    cfg = project.advisor_config
+    size, generations = EFFORT[cfg.effort]
+    chosen = families(project)
+    steps = len(chosen) * (size * (generations + 1) + 1)
+    done = 0
+    pool = None
+    workers = workers or os.cpu_count() or 1
+    if workers > 1:
+        os.environ.setdefault("NUMBA_NUM_THREADS", "1")  # inherited by the workers: one core each
+        pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+    rng = np.random.default_rng(cfg.seed)
+    outcome = Outcome([], {})
+
+    def check_cancel() -> None:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("search cancelled")
+
+    def report(text: str, step: int = 0) -> None:
+        nonlocal done
+        done += step
+        if progress:
+            progress(done, steps, text)
+
+    try:
+        for number, family in enumerate(chosen):
+            check_cancel()
+            name = FAMILIES[family]
+            report(f"{name}: looking for designs that fit")
+            start = feasible_start(project, family, size, rng)
+            if start is None:
+                outcome.rejected[family] = "no design fits the antenna areas, boundary and heights"
+                done = (number + 1) * (steps // len(chosen))
+                continue
+
+            def mapper(func, values, name=name):
+                out = []
+                values = list(values)
+                for chunk in range(0, len(values), workers):
+                    check_cancel()
+                    part = values[chunk:chunk + workers]
+                    out += list(pool.map(func, part) if pool else map(func, part))
+                    report(f"{name}: optimising", len(part))
+                return out
+
+            result = differential_evolution(
+                partial(_cost, project=project, family=family, executable=executable), bounds(project, family),
+                init=start, maxiter=generations, seed=rng, workers=mapper, updating="deferred", polish=False,
+                tol=0.0)
+            done = (number + 1) * (steps // len(chosen)) - 1
+            if result.fun >= INFEASIBLE:
+                outcome.rejected[family] = "no design fits the site and can be simulated"
+                continue
+            check_cancel()
+            report(f"{name}: checking the best design")
+            for x in _finalists(result):  # the next best design when the best fails the detailed check
+                check_cancel()
+                candidate = _verify(project, family, x, executable, pool.map if pool else map)
+                if not isinstance(candidate, str):
+                    break
+            if isinstance(candidate, str):
+                outcome.rejected[family] = candidate
+            else:
+                outcome.candidates.append(candidate)
+            report(f"{name}: done", 1)
+    finally:
+        if pool:
+            pool.shutdown(cancel_futures=True)
+    outcome.candidates.sort(key=lambda c: rank(project, c), reverse=True)
+    return outcome
+
+
+def _finalists(result, count: int = 5) -> list:
+    """The best distinct designs of the last generation."""
+    out = [result.x]
+    for i in np.argsort(result.population_energies):
+        x = result.population[i]
+        if result.population_energies[i] < INFEASIBLE and len(out) < count and not any(np.allclose(x, y) for y in out):
+            out.append(x)
+    return out
+
+
+def _verify(project: Project, family: str, x, executable: str, mapper) -> Candidate | str:
+    position, values, antenna = decode(project, family, x)
+    coax = cable_to(project, position)
+    trial = with_antenna(project, antenna, coax)
+    try:
+        bands = assess(trial, CHECK_PRESET, executable, mapper)
+        gain = average_gain(trial, bands[0].f_mhz, Nec2ppEngine(executable), CHECK_PRESET)
+    except (ValueError, EngineError) as error:
+        return f"the best design fails the detailed check: {str(error).splitlines()[-1].strip()}"
+    if not 0.8 <= gain <= 1.2:
+        return f"the best design fails the average gain test ({gain:.2f})"
+    warnings = [] if 0.95 <= gain <= 1.05 else [f"average gain test {gain:.2f}: gains are uncertain"]
+    return Candidate(family, values, tuple(float(v) for v in position), antenna, coax, total(trial, bands), bands,
+                     warnings)

@@ -1,0 +1,272 @@
+"""Antenna Advisor dialog: what to ask for, progress, ranking and build sheets."""
+
+from __future__ import annotations
+
+import threading
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QSlider,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from bowsim.advisor.report import build_sheet
+from bowsim.advisor.search import EFFORT, FAMILIES, Outcome, families, search, usable_bands
+from bowsim.core_em.engine import Cancelled
+from bowsim.schema.catalogues import BANDS
+from bowsim.schema.models import Project
+
+EFFORT_TEXT = {"quick": "quick (rough)", "normal": "normal", "thorough": "thorough (several times longer)"}
+
+
+class Search(QThread):
+    progress = Signal(int, int, str)
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, project: Project, workers: int | None = None) -> None:
+        super().__init__()
+        self.project, self.workers, self.cancel = project, workers, threading.Event()
+
+    def run(self) -> None:
+        try:
+            outcome = search(self.project, self.workers, progress=self.progress.emit, cancel=self.cancel)
+        except Cancelled:
+            self.failed.emit("Search cancelled")
+        except Exception as error:  # every failure must reach the user, not die with the thread
+            self.failed.emit(f"{type(error).__name__}: {error}")
+        else:
+            self.succeeded.emit(outcome)
+
+
+class AdvisorDialog(QDialog):
+    def __init__(self, window) -> None:
+        super().__init__(window)
+        self.window_, self.doc = window, window.doc
+        self.thread: Search | None = None
+        self.outcome: Outcome | None = None
+        self.project: Project | None = None  # the one the results belong to
+        self.setWindowTitle("Find antennas")
+        self.resize(1100, 750)
+        cfg = self.doc.project.advisor_config
+        layout = QHBoxLayout(self)
+        left = QVBoxLayout()
+        layout.addLayout(left)
+
+        bands = QGroupBox("Bands (priority counts double)")
+        grid = QGridLayout(bands)
+        self.bands: dict[int, tuple[QCheckBox, QCheckBox]] = {}
+        for i, band in enumerate(BANDS):
+            use, first = QCheckBox(f"{band} m"), QCheckBox("priority")
+            use.setChecked(band in cfg.target_bands_m)
+            first.setChecked(band in cfg.priority_bands)
+            grid.addWidget(use, i, 0)
+            grid.addWidget(first, i, 1)
+            self.bands[band] = (use, first)
+        left.addWidget(bands)
+
+        form = QFormLayout()
+        self.dx = QSlider(Qt.Orientation.Horizontal)
+        self.dx.setRange(0, 100)
+        total = sum(cfg.mode_weights.values())
+        self.dx.setValue(round(100 * cfg.mode_weights.get("dx", 0) / total) if total else 50)
+        self.dx_label = QLabel()
+        self.dx.valueChanged.connect(self._dx_text)
+        self._dx_text(self.dx.value())
+        form.addRow(self.dx_label, self.dx)
+        self.azimuths = QLineEdit(", ".join(f"{a:g}" for a in cfg.dx_azimuths_deg))
+        self.azimuths.setPlaceholderText("all directions, or e.g. 45, 290")
+        form.addRow("DX azimuths (°)", self.azimuths)
+        self.max_swr = QDoubleSpinBox()
+        self.max_swr.setRange(1.1, 50)
+        self.max_swr.setValue(cfg.max_swr)
+        form.addRow("Acceptable SWR", self.max_swr)
+        self.min_height = QDoubleSpinBox()
+        self.min_height.setRange(0.5, 20)
+        self.min_height.setValue(cfg.min_wire_height_m)
+        self.min_height.setSuffix(" m")
+        form.addRow("Lowest wire", self.min_height)
+        self.effort = QComboBox()
+        for key in EFFORT:
+            self.effort.addItem(EFFORT_TEXT[key], key)
+        self.effort.setCurrentIndex(self.effort.findData(cfg.effort))
+        form.addRow("Search", self.effort)
+        left.addLayout(form)
+
+        kinds = QGroupBox("Antenna types")
+        column = QVBoxLayout(kinds)
+        chosen = families(self.doc.project)
+        self.families: dict[str, QCheckBox] = {}
+        for key, name in FAMILIES.items():
+            box = self.families[key] = QCheckBox(name)
+            box.setChecked(key in chosen)
+            column.addWidget(box)
+        left.addWidget(kinds)
+        left.addStretch(1)
+
+        right = QVBoxLayout()
+        layout.addLayout(right, 1)
+        top = QHBoxLayout()
+        self.start_button = QPushButton("Start search")
+        self.start_button.clicked.connect(lambda _=False: self.start())
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(lambda _=False: self.cancel())
+        self.bar = QProgressBar()
+        top.addWidget(self.start_button)
+        top.addWidget(self.cancel_button)
+        top.addWidget(self.bar, 1)
+        right.addLayout(top)
+        self.status = QLabel("Supports are placed in the antenna areas and on the anchor points of the station.")
+        self.status.setWordWrap(True)
+        right.addWidget(self.status)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Antenna", "Usable bands", "Score", "SWR per band"])
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setColumnWidth(0, 220)
+        self.table.itemSelectionChanged.connect(self._show_sheet)
+        right.addWidget(self.table, 1)
+        self.sheet = QPlainTextEdit()
+        self.sheet.setReadOnly(True)
+        self.sheet.setStyleSheet("font-family: monospace")
+        right.addWidget(self.sheet, 1)
+        bottom = QHBoxLayout()
+        self.load_button = QPushButton("Load and verify…")
+        self.load_button.clicked.connect(lambda _=False: self.load())
+        self.save_button = QPushButton("Save build sheet…")
+        self.save_button.clicked.connect(lambda _=False: self.save_sheet())
+        close = QPushButton("Close")
+        close.clicked.connect(self.reject)
+        for button in (self.load_button, self.save_button):
+            button.setEnabled(False)
+            bottom.addWidget(button)
+        bottom.addStretch(1)
+        bottom.addWidget(close)
+        right.addLayout(bottom)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+
+    def _dx_text(self, value: int) -> None:
+        self.dx_label.setText(f"DX {value} % / NVIS {100 - value} %")
+
+    def request(self) -> bool:
+        """Store the choices in the project. False if they are not valid."""
+        try:
+            azimuths = [float(a) % 360 for a in self.azimuths.text().replace(";", ",").split(",") if a.strip()]
+        except ValueError:
+            self.status.setText("DX azimuths must be numbers in degrees, separated by commas")
+            return False
+        chosen = [k for k, box in self.families.items() if box.isChecked()]
+        bands = [b for b, (use, _) in self.bands.items() if use.isChecked()]
+        if not chosen or not bands:
+            self.status.setText("Choose at least one band and one antenna type")
+            return False
+        values = {"target_bands_m": bands, "priority_bands": [b for b in bands if self.bands[b][1].isChecked()],
+                  "family_priorities": chosen, "mode_weights": {"dx": self.dx.value(), "nvis": 100 - self.dx.value()},
+                  "dx_azimuths_deg": azimuths, "max_swr": self.max_swr.value(),
+                  "min_wire_height_m": self.min_height.value(), "effort": self.effort.currentData()}
+        return self.doc.edit(lambda p: setattr(p, "advisor_config", p.advisor_config.model_copy(update=values)))
+
+    def start(self, workers: int | None = None) -> None:
+        if self.thread and self.thread.isRunning() or not self.request():
+            return
+        self.table.setRowCount(0)
+        self.sheet.clear()
+        self.load_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.project = self.doc.project.model_copy(deep=True)
+        self.thread = Search(self.project, workers)
+        self.thread.progress.connect(self._progress)
+        self.thread.succeeded.connect(self.show_outcome)
+        self.thread.failed.connect(self.status.setText)
+        self.thread.finished.connect(self._finished)
+        self.start_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.status.setText("Starting…")
+        self.thread.start()
+
+    def cancel(self) -> None:
+        if self.thread:
+            self.thread.cancel.set()
+            self.status.setText("Cancelling…")
+
+    def _progress(self, done: int, total: int, text: str) -> None:
+        self.bar.setMaximum(total)
+        self.bar.setValue(done)
+        self.status.setText(text)
+
+    def _finished(self) -> None:
+        self.start_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+
+    def show_outcome(self, outcome: Outcome) -> None:
+        self.outcome = outcome
+        self.bar.setValue(self.bar.maximum())
+        self.table.setRowCount(len(outcome.candidates))
+        for row, c in enumerate(outcome.candidates):
+            swr = "   ".join(f"{b.band} m: {b.swr:.1f}" for b in c.bands)
+            usable = f"{len(usable_bands(self.project, c.bands))} of {len(c.bands)}"
+            for column, text in enumerate((FAMILIES[c.family], usable, f"{c.score:.1f}", swr)):
+                self.table.setItem(row, column, QTableWidgetItem(text))
+        missing = "".join(f"\n{FAMILIES[f]}: {why}" for f, why in outcome.rejected.items())
+        self.status.setText(f"{len(outcome.candidates)} antennas, best first: more usable bands (SWR within the "
+                            f"limit, or any with a tuner), then higher score (mean gain in dBi minus penalties for "
+                            f"SWR and cable current).{missing}")
+        if outcome.candidates:
+            self.table.selectRow(0)
+
+    def selected(self):
+        row = self.table.currentRow()
+        return self.outcome.candidates[row] if self.outcome and 0 <= row < len(self.outcome.candidates) else None
+
+    def _show_sheet(self) -> None:
+        c = self.selected()
+        self.sheet.setPlainText(build_sheet(self.project, c) if c else "")
+        self.load_button.setEnabled(c is not None)
+        self.save_button.setEnabled(c is not None)
+
+    def load(self, verify: bool = True) -> None:
+        """Put the chosen antenna in the scene and open the simulation settings."""
+        c = self.selected()
+        if c is None:
+            return
+
+        def apply(project):
+            project.antenna = c.antenna.model_copy(deep=True)
+            project.rf_station.coax = c.coax.model_copy(deep=True)
+
+        if self.doc.edit(apply):
+            self.accept()
+            self.window_.fit()
+            if verify:
+                self.window_.simulate_dialog()
+
+    def save_sheet(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Build sheet", "antenna.txt", "Text (*.txt)")
+        if path:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(self.sheet.toPlainText() + "\n")
+
+    def done(self, result: int) -> None:
+        if self.thread and self.thread.isRunning():
+            self.thread.cancel.set()
+            self.thread.wait()
+        super().done(result)

@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-from bowsim.schema.models import Building
+from bowsim.schema.models import Building, Feature
 
 Polygon = list[tuple[float, float]]
 
@@ -118,6 +118,31 @@ def rotate(poly, angle_deg: float) -> Polygon:
     matrix = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
     centre = p.mean(axis=0)
     return _tuples((p - centre) @ matrix.T + centre)
+
+
+def attached_feature(kind: str, identifier: str, building: Building, side: int) -> Feature:
+    """A balcony or window grille in the middle of one wall."""
+    p = _points(building.footprint_xy)
+    a, b = p[side], p[(side + 1) % len(p)]
+    direction = (b - a) / np.linalg.norm(b - a)
+    if np.dot([direction[1], -direction[0]], outward_normal(building.footprint_xy, side)) < 0:
+        direction = -direction
+    half = min(float(np.linalg.norm(b - a)), 3.0 if kind == "balcony" else 1.2) / 2
+    middle = (a + b) / 2
+    ends = _tuples(np.array([middle - direction * half, middle + direction * half]))
+    upper = max(0.0, min(3.0, building.eave_height_m - 2.0))  # first floor if the wall is high enough
+    if kind == "balcony":
+        return Feature(id=identifier, type=kind, points_xy=ends, base_m=upper, height_m=1.0, depth_m=1.2,
+                       concrete_slab=True, building_id=building.id)
+    return Feature(id=identifier, type=kind, points_xy=ends, base_m=1.0, height_m=1.3, building_id=building.id)
+
+
+def balcony_outline(feature: Feature) -> np.ndarray:
+    """The four floor corners: wall end, wall end, outer, outer."""
+    a, b = _points(feature.points_xy)
+    d = (b - a) / np.linalg.norm(b - a)
+    out = np.array([d[1], -d[0]]) * feature.depth_m
+    return np.array([a, b, b + out, a + out])
 
 
 def mark_house(buildings: list[Building]) -> bool:

@@ -34,9 +34,10 @@ LABELS = {"from_": "From node", "to": "To node", "xyz": "Position X, Y, Z (m)", 
           "loss_db_by_mhz": "Insertion loss (MHz, dB)", "footprint_xy": "Footprint X, Y (m)",
           "path_xyz": "Path X, Y, Z (m)", "z0_ohm": "Z0 (Ω)", "tx_power_w": "TX power (W)",
           "k1": "k1 (dB/100 m/√MHz)", "k2": "k2 (dB/100 m/MHz)", "tension_n": "Tension (N)",
-          "origin_wgs84": "Station position (WGS84)", "is_host": "My house", "lat": "Latitude (°)", "lon": "Longitude (°)"}
+          "origin_wgs84": "Station position (WGS84)", "is_host": "My house", "points_xy": "Ends or outline X, Y (m)", "max_height_m": "Highest antenna point (m)",
+          "base_m": "Height above ground (m)", "lat": "Latitude (°)", "lon": "Longitude (°)"}
 # Set by other controls: PV panels are drawn with the mouse, the station link by the Station menu.
-SKIP = {"schema_version", "dem_geotiff_path", "pv_polygons_3d", "source", "estimated", "station_id", "station_name"}
+SKIP = {"building_id", "schema_version", "dem_geotiff_path", "pv_polygons_3d", "source", "estimated", "station_id", "station_name"}
 CHOICES = {("Coax", "type"): [*CABLES, "custom"]}
 # Fields that hold references, edited through a list of existing ids.
 REFERENCES = {"from_": "node", "to": "node", "anchor_id": "anchor", "conductor_id": "conductor"}

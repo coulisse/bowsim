@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import pyvista as pv
 from PySide6.QtCore import Qt, QTimer
@@ -21,7 +23,7 @@ from pyvistaqt import QtInteractor
 from bowsim.gui import items as scene
 from bowsim.gui import tiles
 from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE
-from bowsim.schema.footprint import contains
+from bowsim.schema.footprint import balcony_outline, contains
 from bowsim.terrain_gis import enu
 from bowsim.terrain_gis.dem import Dem
 
@@ -56,6 +58,42 @@ def building_mesh(b) -> list[tuple[pv.PolyData, str]]:
         out.append((pv.PolyData(pts, faces=[4, 0, 1, 2, 3]), roof_colour))
     else:
         out.append((pv.PolyData(top, faces=[n, *range(n)]), roof_colour))
+    return out
+
+
+def feature_mesh(f) -> list[tuple[pv.PolyData, str, float]]:
+    """(mesh, colour, opacity) for a balcony, grille, fence or pool."""
+    colour = {"metal": "#455a64", "reinforced_concrete": "#9e9e9e", "wood": "#a67c52", "masonry": "#b0a090"}
+    out = []
+
+    def bars(a, b, low, high, step):
+        a, b = np.array(a, float), np.array(b, float)
+        count = max(1, round(float(np.linalg.norm(b - a)) / step))
+        lines = [(np.array([*a, z]), np.array([*b, z])) for z in (low, high)]
+        lines += [(np.array([*(a + (b - a) * i / count), low]), np.array([*(a + (b - a) * i / count), high]))
+                  for i in range(count + 1)]
+        points = np.array([p for line in lines for p in line])
+        cells = np.column_stack((np.full(len(lines), 2), np.arange(2 * len(lines)).reshape(-1, 2)))
+        out.append((pv.PolyData(points, lines=cells.ravel()).tube(radius=0.025), colour[f.material], 1.0))
+
+    top = f.base_m + max(f.height_m, 0.05)
+    if f.type == "balcony":
+        a, b, c, d = balcony_outline(f)
+        floor = np.array([[*q, f.base_m] for q in (a, b, c, d)])
+        slab = pv.PolyData(floor, faces=[4, 0, 1, 2, 3]).extrude((0, 0, -0.15), capping=True)
+        out.append((slab, colour["reinforced_concrete" if f.concrete_slab else "wood"], 1.0))
+        for p, q in ((b, c), (c, d), (d, a)):
+            bars(p, q, f.base_m, top, 0.15 if f.material == "metal" else 0.4)
+    elif f.type == "pool":
+        points = np.array([[*q, max(f.height_m, 0.03)] for q in f.points_xy])
+        n = len(points)
+        out.append((pv.PolyData(points, faces=[n, *range(n)]), "#29b6f6", 0.8))
+        if f.height_m > 0:
+            for p, q in zip(f.points_xy, [*f.points_xy[1:], f.points_xy[0]], strict=True):
+                bars(p, q, 0.0, f.height_m, 0.5)
+    else:
+        for p, q in itertools.pairwise(f.points_xy):
+            bars(p, q, f.base_m, top, 0.15 if f.type == "grille" else 0.3)
     return out
 
 
@@ -289,6 +327,17 @@ class View3D(QWidget):
                         self._add(f"{name}#c", pv.Sphere(radius=o.crown_radius_m,
                                                          center=base + [0, 0, o.height_m - o.crown_radius_m]),
                                   color=colour, opacity=0.3)
+            elif kind in ("zone", "boundary"):
+                if kind == "zone":
+                    floor = np.array(item.points) + [0, 0, 0.04]
+                    self._add(f"{name}#f", pv.PolyData(floor, faces=[len(floor), *range(len(floor))]),
+                              color=colour, opacity=0.25)
+                for level in (0.1, item.height) if kind == "zone" else (0.15,):
+                    ring = np.array([*item.points, item.points[0]]) + [0, 0, level]
+                    self._add(f"{name}#{level}", pv.lines_from_points(ring).tube(radius=0.05), color=colour)
+            elif kind == "feature":
+                for i, (mesh, material, opacity) in enumerate(feature_mesh(scene.model_of(project, item.ref))):
+                    self._add(f"{name}#{i}", mesh, color=colour if selected else material, opacity=opacity)
             elif kind == "box":
                 a, b_ = item.points
                 self._add(name, pv.Box(bounds=(a[0], b_[0], a[1], b_[1], a[2], b_[2])), color=colour, opacity=0.2)

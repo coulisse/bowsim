@@ -26,10 +26,8 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QToolBar,
     QTreeWidget,
     QTreeWidgetItem,
@@ -45,14 +43,17 @@ from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_project
 from bowsim.gui import dialogs, environment
 from bowsim.gui import items as scene
+from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
 from bowsim.gui.canvas import Canvas
 from bowsim.gui.document import LAYERS, Document
 from bowsim.gui.forms import ModelForm, ground_picker
 from bowsim.gui.mappicker import PositionPicker
+from bowsim.gui.palette import ToolPalette
 from bowsim.gui.plots import LineChart, PatternChart
 from bowsim.gui.tiles import TileSource
 from bowsim.gui.view3d import View3D
+from bowsim.gui.viewarea import ViewArea
 from bowsim.gui.worker import Simulation
 from bowsim.gui.workspace import ANTENNA_LAYERS, STATION_LAYERS, Workspaces
 from bowsim.schema.footprint import mark_house
@@ -70,11 +71,15 @@ TOOLS = [  # id, menu text, hint
     ("building", "Building", "Click the corners; Enter, double-click or right-click to close and extrude"),
     ("pv", "PV panel", "Select a building first, click the corners, press Enter"),
     ("downpipe", "Downpipe", "Select a building first, click its position"),
+    ("fence", "Fence / gate", "Click the points, press Enter; select it to set height and material"),
+    ("pool", "Pool", "Click the corners, press Enter"),
     ("tree", "Tree", "Click the position"),
     ("pole", "Metal pole", "Click the position"),
     ("overhead_line", "Overhead line", "Click the points, press Enter"),
     ("anchor", "Anchor point", "Click the position (height = working height)"),
     ("box", "Forbidden volume", "Click two opposite corners"),
+    ("zone", "Antenna area", "Click the corners of a garden or roof where supports may stand, press Enter"),
+    ("boundary", "Property boundary", "Click the corners of your property, press Enter; no wire goes outside"),
     ("shack", "Shack", "Click the position"),
     ("cable", "Cable route", "Click from the shack to the feedpoint, press Enter"),
     ("wire", "Antenna wire", "Click start and end; snapping to a node or anchor connects to it"),
@@ -86,6 +91,16 @@ TOOLS = [  # id, menu text, hint
     ("stub", "Stub", "Click on a conductor"),
     ("choke", "Choke", "Click on the cable"),
     ("radial", "Ground radial", "Click where the radial ends; it starts at the shack end of the cable"),
+]
+
+TOOL_GROUPS = [  # palette and Draw menu: title, tool ids
+    ("Select", ["select", "measure"]),
+    ("Station place", ["origin", "shack"]),
+    ("Buildings", ["building", "pv", "downpipe", "fence", "pool"]),
+    ("Surroundings", ["tree", "pole", "overhead_line", "box"]),
+    ("Where the antenna may go", ["anchor", "zone", "boundary"]),
+    ("Feed line", ["cable", "choke", "radial"]),
+    ("Antenna", ["wire", "feed", "coil", "trap", "resistor", "source", "stub"]),
 ]
 
 SETTINGS_NODES = [("meta", "Project"), ("ground", "Ground"), ("station", "Station, ATU and ground system"),
@@ -128,57 +143,52 @@ class MainWindow(Workspaces, QMainWindow):
 
         self.view3d = View3D(self.doc, self)
         self.views = {name: Canvas(self.doc, self, name) for name in ("plan", "front", "side")}
-        elevations = QTabWidget()
-        elevations.addTab(self.views["front"], "Front elevation")
-        elevations.addTab(self.views["side"], "Side elevation")
-        two_d = QSplitter(Qt.Orientation.Vertical)
-        two_d.addWidget(self.views["plan"])
-        two_d.addWidget(elevations)
-        two_d.setSizes([420, 250])
-        top = QSplitter(Qt.Orientation.Horizontal)
-        top.addWidget(two_d)
-        top.addWidget(self.view3d)
-        two_d.setMinimumWidth(420)
-        top.setSizes([620, 480])
-
-        self.result_tabs = QTabWidget()
         self.summary = QTableWidget()
         self.patterns = PatternChart(self)
         self.charts = {k: LineChart(self, k) for k in ("swr", "rx", "losses", "currents", "terrain")}
         self.report = QListWidget()
         self.problems = QListWidget()
-        for widget, title in ((self.summary, "Summary"), (self.patterns, "Patterns"), (self.charts["swr"], "SWR"),
-                              (self.charts["rx"], "R / X"), (self.charts["losses"], "Losses"),
-                              (self.charts["currents"], "Currents"), (self.charts["terrain"], "Terrain profile"),
-                              (self.report, "Objects and assumptions"),
-                              (self.problems, "Model checks")):
-            self.result_tabs.addTab(widget, title)
         self.stale = QLabel("The model changed after this simulation: the results are STALE.")
         self.stale.setStyleSheet("background:#ffcc80; color:black; padding:4px; font-weight:bold")
         self.frequency = dialogs.QComboBox()
+        self.frequency.setToolTip("The simulated frequency shown in the result views")
         self.frequency.currentIndexChanged.connect(lambda _: self.show_results(keep_frequency=True))
-        results = self.results_panel = QWidget()
-        layout = QVBoxLayout(results)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.stale)
-        layout.addWidget(self.frequency)
-        layout.addWidget(self.result_tabs)
 
-        centre = QSplitter(Qt.Orientation.Vertical)
-        centre.addWidget(top)
-        centre.addWidget(results)
-        centre.setSizes([430, 440])
-        self.tree.setMaximumWidth(230)
+        # One working area: the drawing views and the result views share it (optionally side by side).
+        self.area = ViewArea()
+        for name, title, widget in (("plan", "Plan / map", self.views["plan"]), ("3d", "3D", self.view3d),
+                                    ("front", "Front", self.views["front"]), ("side", "Side", self.views["side"])):
+            self.area.add(name, title, widget, "draw")
+        for name, title, widget in (("pattern", "Pattern", self.patterns),
+                                    ("terrain", "Terrain", self.charts["terrain"]),
+                                    ("swr", "SWR", self.charts["swr"]), ("rx", "R/X", self.charts["rx"]),
+                                    ("losses", "Losses", self.charts["losses"]),
+                                    ("currents", "Currents", self.charts["currents"]),
+                                    ("summary", "Summary", self.summary),
+                                    ("assumptions", "Assumptions", self.report),
+                                    ("checks", "Checks", self.problems)):
+            self.area.add(name, title, widget, "results")
+        self.area.set_secondary("3d")
+        self.area.header.addWidget(self.stale)
+        self.area.bar.insertWidget(self.area.bar.count() - 3, self.frequency)
+        self.setCentralWidget(self.area)
+
+        self.tree.setMinimumWidth(180)
         self.layers.setMaximumHeight(230)
-        self.setCentralWidget(centre)
-        for title, widget, area in (("Project", self.tree, Qt.DockWidgetArea.LeftDockWidgetArea),
-                                    ("Layers", self.layers, Qt.DockWidgetArea.LeftDockWidgetArea),
-                                    ("Properties", self.properties, Qt.DockWidgetArea.RightDockWidgetArea)):
+        self.properties.setMinimumWidth(260)
+        self.docks: dict[str, QDockWidget] = {}
+        for key, title, widget, area in (("properties", "Properties", self.properties, Qt.DockWidgetArea.RightDockWidgetArea),
+                                         ("project", "Project", self.tree, Qt.DockWidgetArea.RightDockWidgetArea),
+                                         ("layers", "Layers", self.layers, Qt.DockWidgetArea.RightDockWidgetArea)):
             dock = QDockWidget(title, self)
+            dock.setObjectName(key)
             dock.setWidget(widget)
             self.addDockWidget(area, dock)
-        self.properties.setMinimumWidth(260)
-        self.properties.setMaximumWidth(380)
+            self.docks[key] = dock
+        self.tabifyDockWidget(self.docks["project"], self.docks["layers"])  # one column, not three
+        self.docks["project"].raise_()
+        self.resizeDocks([self.docks["properties"], self.docks["project"]], [380, 400], Qt.Orientation.Vertical)
+        self.area.changed.connect(self._views_changed)
 
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(220)
@@ -194,7 +204,6 @@ class MainWindow(Workspaces, QMainWindow):
             self.statusBar().addPermanentWidget(widget)
         self.progress.hide()
         self.cancel_button.hide()
-        self.workspace_label = QLabel()
         self._actions()
 
         self.check_timer = QTimer(self)
@@ -227,13 +236,17 @@ class MainWindow(Workspaces, QMainWindow):
         return action
 
     def _actions(self) -> None:
-        bar = QToolBar("Main")
+        bar = self.main_bar = QToolBar("Main")
+        bar.setObjectName("main")
+        bar.setMovable(False)
         self.addToolBar(bar)
         menu = self.menuBar()
+
+        # File: files only.
         file = menu.addMenu("&File")
-        self._action(file, "New", self.new, "Ctrl+N", bar)
-        self._action(file, "Open…", self.open, "Ctrl+O", bar)
-        self._action(file, "Save", self.save, "Ctrl+S", bar)
+        self._action(file, "New antenna…", self.new, "Ctrl+N")
+        open_action = self._action(file, "Open…", self.open, "Ctrl+O")
+        save_action = self._action(file, "Save", self.save, "Ctrl+S")
         antenna_files = [self._action(file, "Save as…", lambda: self.save(True))]
         file.addSeparator()
         antenna_files.append(self._action(file, "Import .nec antenna…", self.import_nec))
@@ -241,75 +254,130 @@ class MainWindow(Workspaces, QMainWindow):
         antenna_files.append(self._action(file, "Export results (CSV, JSON, PNG, HTML)…", self.export_results))
         file.addSeparator()
         self._action(file, "Quit", self.close, "Ctrl+Q")
+
         edit = menu.addMenu("&Edit")
-        self._action(edit, "Undo", self.doc.undo, "Ctrl+Z", bar)
-        self._action(edit, "Redo", self.doc.redo, "Ctrl+Shift+Z", bar)
-        self._action(edit, "Delete", self.delete_selection, "Delete", bar)
-        self._action(edit, "Move / rotate / copy…", self.transform, "Ctrl+M", bar)
-        draw = menu.addMenu("&Draw")
-        tool_bar = QToolBar("Draw")
-        self.addToolBarBreak()
-        self.addToolBar(tool_bar)
-        group = QActionGroup(self)
-        self.tool_actions = {}
-        for tool, text, hint in TOOLS:
-            if tool == "wire":  # second row: antenna and feed-line tools
-                tool_bar = self.antenna_tool_bar = QToolBar("Draw antenna")
-                self.addToolBarBreak()
-                self.addToolBar(tool_bar)
-            action = self._action(draw, text, lambda t=tool: self.set_tool(t), "Esc" if tool == "select" else None,
-                                  tool_bar)
-            action.setCheckable(True)
-            action.setStatusTip(hint)
-            action.setToolTip(f"{text}: {hint}")
-            group.addAction(action)
-            self.tool_actions[tool] = action
-        self.tool_actions["select"].setChecked(True)
+        self.undo_action = self._action(edit, "Undo", self.doc.undo, "Ctrl+Z")
+        self.redo_action = self._action(edit, "Redo", self.doc.redo, "Ctrl+Shift+Z")
+        edit.addSeparator()
+        self._action(edit, "Delete", self.delete_selection, "Delete")
+        self._action(edit, "Move / rotate / copy…", self.transform, "Ctrl+M")
+
+        # Station: everything about the place.
         stations = menu.addMenu("S&tation")
-        space = QToolBar("Workspace", self)  # insertToolBar does not take ownership
-        self.insertToolBar(bar, space)
-        self.insertToolBarBreak(bar)
         workspaces = QActionGroup(self)
-        self.station_action = self._action(stations, "Station workspace", self.open_station_workspace, toolbar=space)
-        self.antenna_action = self._action(stations, "Antenna workspace", self.open_antenna_workspace, toolbar=space)
+        self.station_action = self._action(stations, "Work on the station", self.open_station_workspace)
+        self.antenna_action = self._action(stations, "Work on the antenna", self.open_antenna_workspace)
         for action in (self.station_action, self.antenna_action):
             action.setCheckable(True)
             workspaces.addAction(action)
-        space.addWidget(self.workspace_label)
         stations.addSeparator()
-        self._action(stations, "My stations…", self.show_stations, toolbar=space)
-        self.save_station_action = self._action(stations, "Save station", self.save_station, toolbar=space)
+        self._action(stations, "My stations…", self.show_stations)
+        self.save_station_action = self._action(stations, "Save station", self.save_station)
         self._action(stations, "Create station from this antenna file…", self.station_from_project)
-        env = menu.addMenu("En&vironment")
-        buildings = [self._action(env, "Edit building…", self.edit_building, "Ctrl+E", space),
-                     self._action(env, "New building…", self.new_building, toolbar=space),
-                     self._action(env, "This is my house / not my house", self.toggle_house)]
-        env.addSeparator()
+        stations.addSeparator()
+        buildings = [self._action(stations, "Edit building…", self.edit_building, "Ctrl+E"),
+                     self._action(stations, "New building…", self.new_building),
+                     self._action(stations, "This is my house / not my house", self.toggle_house)]
+        stations.addSeparator()
         self.station_only_actions = [*buildings,
-            self._action(env, "Station position…", self.position_dialog, toolbar=bar),
-            self._action(env, "Download terrain and buildings…", self.download_dialog, toolbar=bar),
-            self._action(env, "Load elevation GeoTIFF…", self.load_geotiff),
-            self._action(env, "Remove elevation data", lambda: self.doc.edit(
+            self._action(stations, "Position on the map…", self.position_dialog),
+            self._action(stations, "Altitude above sea level…", self.altitude_dialog),
+            self._action(stations, "Download terrain and buildings…", self.download_dialog),
+            self._action(stations, "Load elevation GeoTIFF…", self.load_geotiff),
+            self._action(stations, "Remove elevation data", lambda: self.doc.edit(
                 lambda p: setattr(p.environment, "dem_geotiff_path", None)))]
-        self.map_action = self._action(env, "Map background (OpenStreetMap, online)", self.toggle_map, toolbar=bar)
+        self.map_action = self._action(stations, "Map background (OpenStreetMap, online)", self.toggle_map)
         self.map_action.setCheckable(True)
-        self._action(env, "Data sources and attribution", lambda: QMessageBox.information(
-            self, "Attribution", f"{OSM_CREDIT}\n\n{DEM_CREDIT}"))
+
+        # Antenna and Simulate.
         antenna = menu.addMenu("&Antenna")
         self.antenna_only_actions = [
-            self._action(antenna, "Insert template…", self.insert_template, "Ctrl+T", bar), *antenna_files]
-        view = menu.addMenu("&View")
-        self._action(view, "Fit all", self.fit, "Ctrl+0", bar)
-        self._action(view, "Load background image…", self.load_background)
-        self._action(view, "Remove background image", lambda: self._background(None))
-        run = menu.addMenu("&Simulation")
-        self.antenna_only_actions.append(self._action(run, "Simulate…", self.simulate_dialog, "F5", bar))
+            self._action(antenna, "Insert template…", self.insert_template, "Ctrl+T"),
+            self._action(antenna, "Find antennas for my bands…", self.find_antennas, "Ctrl+F"), *antenna_files]
+        self.find_action = self.antenna_only_actions[1]
+        run = menu.addMenu("Si&mulate")
+        self.simulate_action = self._action(run, "Simulate…", self.simulate_dialog, "F5")
+        self.antenna_only_actions.append(self.simulate_action)
         self._action(run, "Cancel", self.cancel_simulation)
+        run.addSeparator()
         self._action(run, "NEC-2 solver location…", self.choose_solver)
 
-        precision = QToolBar("Precision")
-        self.addToolBarBreak()
-        self.addToolBar(precision)
+        # Draw: the same tools as the palette, in groups.
+        draw = menu.addMenu("&Draw")
+        group = QActionGroup(self)
+        self.tool_actions = {}
+        hints = {t: (text, hint) for t, text, hint in TOOLS}
+        palette_groups = []
+        for title, tools in TOOL_GROUPS:
+            if palette_groups:
+                draw.addSeparator()
+            draw.addSection(title)
+            actions = []
+            for tool in tools:
+                text, hint = hints[tool]
+                action = self._action(draw, text, lambda t=tool: self.set_tool(t), "Esc" if tool == "select" else None)
+                action.setCheckable(True)
+                action.setStatusTip(hint)
+                action.setToolTip(f"{text}: {hint}")
+                group.addAction(action)
+                self.tool_actions[tool] = action
+                actions.append(action)
+            palette_groups.append((title, actions))
+        self.tool_actions["select"].setChecked(True)
+        self.palette = ToolPalette(palette_groups)
+        dock = QDockWidget("Tools", self)
+        dock.setObjectName("tools")
+        dock.setWidget(self.palette)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        self.docks["tools"] = dock
+
+        # View: what is shown and where.
+        view = menu.addMenu("&View")
+        for number, name in enumerate(self.area.names(), start=1):
+            action = self._action(view, self.area.title(name), lambda n=name: self.area.show_view(n),
+                                  f"Ctrl+{number}" if number <= 9 else None)
+            action.setStatusTip("Show this view in the working area")
+        view.addSeparator()
+        self._action(view, "Two views side by side", lambda: self.area.set_two_views(not self.area.two_views()),
+                     "Ctrl+\\")
+        fit_action = self._action(view, "Fit all", self.fit, "Ctrl+0")
+        view.addSeparator()
+        panels = view.addMenu("Panels")
+        for dock in self.docks.values():
+            panels.addAction(dock.toggleViewAction())
+        self._action(view, "Load background image…", self.load_background)
+        self._action(view, "Remove background image", lambda: self._background(None))
+        help_ = menu.addMenu("&Help")
+        self._action(help_, "Data sources and attribution", lambda: QMessageBox.information(
+            self, "Attribution", f"{OSM_CREDIT}\n\n{DEM_CREDIT}"))
+
+        # One toolbar: where am I, files, history, the two main jobs.
+        bar.addWidget(QLabel(" Working on: "))
+        bar.addAction(self.station_action)
+        bar.addAction(self.antenna_action)
+        self.workspace_label = QLabel()
+        bar.addWidget(self.workspace_label)
+        bar.addSeparator()
+        bar.addAction(open_action)
+        bar.addAction(save_action)
+        bar.addSeparator()
+        bar.addAction(self.undo_action)
+        bar.addAction(self.redo_action)
+        bar.addSeparator()
+        bar.addAction(self.find_action)
+        bar.addAction(self.simulate_action)
+        bar.addSeparator()
+        bar.addAction(fit_action)
+        for action in (self.station_action, self.antenna_action):
+            bar.widgetForAction(action).setStyleSheet(
+                "QToolButton { padding:4px 12px; } QToolButton:checked { background:#1565c0; color:white; "
+                "font-weight:bold; }")
+
+        # Precision row, under the drawing views.
+        precision = self.precision_bar = QToolBar("Precision")
+        precision.setObjectName("precision")
+        precision.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, precision)
         self.snap_box = QCheckBox("Snap")
         self.snap_box.setChecked(True)
         self.grid_box, self.height_box = QDoubleSpinBox(), QDoubleSpinBox()
@@ -358,7 +426,10 @@ class MainWindow(Workspaces, QMainWindow):
             return
         self.download_bar.hide()
         imported = sum(b.source == "openstreetmap" for b in env.buildings)
+        origin = self.doc.project.project_meta.origin_wgs84
         parts = [f"Elevation: {'loaded' if env.dem_geotiff_path else 'none'}", f"OSM buildings: {imported}"]
+        if origin is not None:
+            parts.insert(0, f"Altitude: {origin.alt_m:g} m")
         source = self.map_source()
         if source:
             parts.append(source.status())
@@ -384,6 +455,31 @@ class MainWindow(Workspaces, QMainWindow):
                 self._dem = (key, None)
                 self.doc.message.emit(f"Elevation data: {error}")
         return self._dem[1]
+
+    def altitude_from_data(self) -> float | None:
+        dem = self.dem()
+        return None if dem is None else round(dem.ground_alt, 1)
+
+    def altitude_dialog(self) -> None:
+        origin = self.doc.project.project_meta.origin_wgs84
+        if origin is None and not self.position_dialog():
+            return
+        origin = self.doc.project.project_meta.origin_wgs84
+        dialog = environment.AltitudeDialog(self, origin.alt_m, self.altitude_from_data())
+        if dialog.exec():
+            value = round(dialog.altitude.value(), 1)
+            self.doc.edit(lambda p: setattr(p.project_meta.origin_wgs84, "alt_m", value))
+
+    def sync_altitude(self) -> None:
+        """A station without an altitude takes it from its elevation data (the user may overwrite it)."""
+        origin = self.doc.project.project_meta.origin_wgs84
+        if self.station is None or origin is None or origin.alt_m != 0.0:
+            return
+        value = self.altitude_from_data()
+        if value:
+            self.doc.edit(lambda p: setattr(p.project_meta.origin_wgs84, "alt_m", value))
+            self.doc.message.emit(f"Station altitude {value:g} m from the elevation data; "
+                                  "change it in Station > Altitude above sea level")
 
     def position_dialog(self) -> bool:
         origin = self.doc.project.project_meta.origin_wgs84
@@ -476,7 +572,7 @@ class MainWindow(Workspaces, QMainWindow):
         return self.grid_box.value()
 
     def work_height(self) -> float:
-        return 0.0 if self.tool in ("building", "tree", "pole", "downpipe", "box", "radial") \
+        return 0.0 if self.tool in ("building", "zone", "boundary", "fence", "pool", "tree", "pole", "downpipe", "box", "radial") \
             else self.height_box.value()
 
     def set_tool(self, tool: str) -> None:
@@ -567,6 +663,15 @@ class MainWindow(Workspaces, QMainWindow):
 
         self._edit_and_select(make)
 
+    def find_antennas(self) -> None:
+        constraints = self.doc.project.constraints
+        if not constraints.zones and not constraints.anchors:
+            QMessageBox.information(self, "Find antennas", "First say where the antenna may go: in the Station "
+                                    "workspace draw one or more antenna areas (and, if you like, the property "
+                                    "boundary and anchor points), then save the station.")
+            return
+        AdvisorDialog(self).exec()
+
     # --- buildings --------------------------------------------------------
     def _station_data_locked(self) -> bool:
         if self.station is None and self.doc.project.project_meta.station_id:
@@ -636,6 +741,14 @@ class MainWindow(Workspaces, QMainWindow):
             eave = self._ask("Eave height (m)", 6.0)
             if eave is not None:
                 self._edit_and_select(lambda p: scene.add_building(p, [q[:2] for q in xyz], eave))
+        elif tool == "zone" and len(points) >= 3:
+            height = self._ask("Highest antenna point in this area, above ground (m)", 10.0)
+            if height is not None:
+                self._edit_and_select(lambda p: scene.add_zone(p, [q[:2] for q in xyz], height))
+        elif tool == "boundary" and len(points) >= 3:
+            self._edit_and_select(lambda p: scene.set_boundary(p, [q[:2] for q in xyz]))
+        elif (tool == "fence" and len(points) >= 2) or (tool == "pool" and len(points) >= 3):
+            self._edit_and_select(lambda p: scene.add_feature(p, tool, [q[:2] for q in xyz]))
         elif tool == "pv" and len(points) >= 3 and (building := self._selected_building()):
             z = self._ask("Height of the PV panel (m)", scene.model_of(self.doc.project, building).eave_height_m + 0.3)
             if z is not None:
@@ -869,12 +982,16 @@ class MainWindow(Workspaces, QMainWindow):
         QMessageBox.warning(self, "Simulation failed", message)
 
     def _finished(self, results: list, revision: int) -> None:
+        first = results and not self.results
         self.results, self.result_revision = results, revision
         self.frequency.blockSignals(True)
         self.frequency.clear()
         self.frequency.addItems([f"Results at {r.f_mhz:g} MHz" for r in results])
         self.frequency.blockSignals(False)
         self.show_results()
+        if first and not any(n in self.area.names("results") for n in self.area.shown()):
+            self.area.set_secondary("pattern")  # the new results appear next to the antenna
+            self.area.set_two_views(True)
 
     def _clear_results(self) -> None:
         self.cancel_simulation()
@@ -894,7 +1011,15 @@ class MainWindow(Workspaces, QMainWindow):
         patterns = getattr(self, "patterns", None)
         return (patterns.elevation.value(), patterns.azimuth.value()) if patterns else (20.0, 0.0)
 
+    def _views_changed(self) -> None:
+        shown = self.area.shown()
+        self.precision_bar.setVisible(any(n in self.area.names("draw") for n in shown))
+        self.frequency.setVisible(bool(self.results) and any(n in self.area.names("results") for n in shown))
+
     def show_results(self, keep_frequency: bool = False) -> None:
+        for name in self.area.names("results"):
+            self.area.set_enabled(name, bool(self.results) or name == "checks")
+        self._views_changed()
         self.stale.setVisible(bool(self.results) and self.result_revision != self.doc.revision)
         self._summary()
         self.patterns.refresh()
@@ -956,7 +1081,7 @@ class MainWindow(Workspaces, QMainWindow):
             if issue.level == "error":
                 self.problems.item(self.problems.count() - 1).setForeground(QColor("#d50000"))
         errors = sum(i.level == "error" for i in self.issues)
-        self.result_tabs.setTabText(self.result_tabs.indexOf(self.problems), f"Model checks ({errors} errors)")
+        self.area.set_title("checks", f"Checks ({errors} errors)" if errors else "Checks")
         for canvas in self.views.values():
             canvas.update()
         self.view3d.refresh()
@@ -983,6 +1108,7 @@ class MainWindow(Workspaces, QMainWindow):
         self._fill_properties()
         self.stale.setVisible(bool(self.results) and self.result_revision != self.doc.revision)
         self.check_timer.start()
+        QTimer.singleShot(0, self.sync_altitude)
 
     def _fill_tree(self) -> None:
         self.tree.blockSignals(True)
@@ -1002,7 +1128,7 @@ class MainWindow(Workspaces, QMainWindow):
             if (station and kind in ("cable", "feed")) or (linked and kind == "ground"):
                 continue
             add("Settings", text, (kind, 0))
-        titles = {"building": "Buildings", "pv": "Buildings", "downpipe": "Buildings", "obstacle": "Obstacles",
+        titles = {"building": "Buildings", "zone": "Antenna areas", "boundary": "Antenna areas", "feature": "Balconies, fences, pools", "pv": "Buildings", "downpipe": "Buildings", "obstacle": "Obstacles",
                   "anchor": "Anchors", "box": "Forbidden volumes", "node": "Antenna nodes",
                   "conductor": "Conductors", "load": "Loads", "source": "Loads", "choke": "Cable",
                   "radial": "Cable", "shack": "Station" if station else "Cable"}

@@ -1,0 +1,143 @@
+import numpy as np
+import pytest
+from PySide6.QtWidgets import QMessageBox
+
+from bowsim.advisor import placement, search
+from bowsim.advisor.report import build_sheet
+from bowsim.antenna import templates
+from bowsim.core_em.engine import Nec2ppEngine
+from bowsim.gui import environment
+from bowsim.gui import items as scene
+from bowsim.gui.advisor import AdvisorDialog
+from bowsim.gui.document import Document, new_project
+from bowsim.gui.main import MainWindow
+from bowsim.schema.models import Anchor, Building, Zone, load_project
+from bowsim.schema.station import Station
+
+GARDEN = [(-25.0, -10.0), (25.0, -10.0), (25.0, 20.0), (-25.0, 20.0)]
+
+
+def site(**config):
+    project = new_project()
+    project.constraints.zones = [Zone(id="garden", points_xy=GARDEN, max_height_m=12)]
+    project.constraints.boundary_xy = [(-30, -15), (30, -15), (30, 25), (-30, 25)]
+    project.advisor_config = project.advisor_config.model_copy(update=config)
+    return project
+
+
+@pytest.fixture
+def engine():
+    return Nec2ppEngine()
+
+
+def test_rules_of_the_site():
+    project = site()
+    fits = templates.build("dipole", (0.0, 5.0, 10.0), length_m=20.0)
+    assert placement.violation(project, fits, 2.5) == 0
+    for wrong in (templates.build("dipole", (20.0, 5.0, 10.0), length_m=20.0),   # one end outside
+                  templates.build("dipole", (0.0, 5.0, 14.0), length_m=20.0),   # too high
+                  templates.build("dipole", (0.0, 5.0, 2.0), length_m=20.0)):   # too low
+        assert placement.violation(project, wrong, 2.5) > 0
+    project.environment.buildings = [Building(id="h", footprint_xy=[(-3, 2), (3, 2), (3, 8), (-3, 8)],
+                                              eave_height_m=11)]
+    assert placement.violation(project, fits, 2.5) > 0  # the wire crosses the house
+    project.environment.buildings[0].eave_height_m = 9
+    close = templates.build("dipole", (0.0, 1.3, 7.0), length_m=20.0)  # 0.7 m from the wall
+    assert placement.violation(project, close, 2.5) > 0
+    project.environment.buildings[0].eave_height_m = 11
+    over = templates.build("dipole", (0.0, 5.0, 11.8), length_m=20.0)
+    assert placement.violation(project, over, 2.5) < placement.violation(project, fits, 2.5)
+    project.constraints.zones = []
+    project.constraints.anchors = [Anchor(id=f"a{i}", xyz=(x, 0, 9), max_load_kg=50)
+                                   for i, x in enumerate((-10, 0, 10))]
+    project.environment.buildings = []
+    hung = templates.build("dipole", (0.0, 0.0, 9.0), length_m=20.0, azimuth_deg=90)
+    assert placement.violation(project, hung, 2.5) == 0
+
+
+@pytest.mark.nec
+def test_search_returns_ranked_antennas_that_fit(engine):
+    project = site(target_bands_m=[20, 10], family_priorities=["dipole", "efhw"],
+                   effort="quick")
+    steps = []
+    outcome = search.search(project, workers=1, executable=engine.executable,
+                            progress=lambda done, total, text: steps.append((done, total)))
+    assert outcome.candidates and steps[-1][0] <= steps[-1][1]
+    ranks = [search.rank(project, c) for c in outcome.candidates]
+    assert ranks == sorted(ranks, reverse=True)
+    for c in outcome.candidates:
+        assert placement.violation(project, c.antenna, project.advisor_config.min_wire_height_m) == 0
+        assert [b.band for b in c.bands] == [20, 10]
+        text = build_sheet(project, c)
+        assert "cut length" in text and "20 m" in text
+    again = search.search(project, workers=1, executable=engine.executable)
+    assert [c.params for c in again.candidates] == [c.params for c in outcome.candidates]  # seeded
+
+
+@pytest.mark.nec
+def test_too_small_a_site_is_reported(engine):
+    project = site(target_bands_m=[80], family_priorities=["dipole"], effort="quick")
+    project.constraints.zones = [Zone(id="yard", points_xy=[(0, 0), (2, 0), (2, 2), (0, 2)], max_height_m=4)]
+    outcome = search.search(project, workers=1, executable=engine.executable)
+    assert not outcome.candidates and "fits" in outcome.rejected["dipole"]
+    project.constraints.zones = []
+    with pytest.raises(ValueError, match="where the antenna may go"):
+        search.search(project, executable=engine.executable)
+
+
+def test_zones_are_station_data_and_survive_save(tmp_path):
+    project = new_project()
+    scene.add_zone(project, GARDEN, 9)
+    scene.set_boundary(project, GARDEN)
+    station = Station.from_project(project, "Home")
+    assert station.apply(new_project()).constraints == project.constraints
+    project.save(tmp_path / "p.json")
+    assert load_project(tmp_path / "p.json").constraints == project.constraints
+    scene.delete(project, ("boundary", 0))
+    scene.delete(project, ("zone", "area_1"))
+    assert not project.constraints.zones and not project.constraints.boundary_xy
+
+
+@pytest.fixture
+def window(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(environment, "data_directory", lambda: tmp_path)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    w = MainWindow(Document(site()))
+    w.show()
+    qtbot.waitExposed(w)
+    yield w
+    w.doc.saved_revision = w.doc.revision
+    w.station = None
+    w.close()
+
+
+@pytest.mark.nec
+def test_dialog_searches_and_loads_the_choice(window, qtbot, engine, monkeypatch):
+    monkeypatch.setenv("BOWSIM_NEC2", engine.executable)
+    dialog = AdvisorDialog(window)
+    qtbot.addWidget(dialog)
+    for band, (use, _) in dialog.bands.items():
+        use.setChecked(band == 10)
+    for key, box in dialog.families.items():
+        box.setChecked(key == "efhw")
+    dialog.effort.setCurrentIndex(dialog.effort.findData("quick"))
+    dialog.start(workers=2)
+    qtbot.waitUntil(lambda: dialog.start_button.isEnabled(), timeout=300000)
+    assert dialog.table.rowCount() == 1, dialog.status.text()
+    assert "Wires" in dialog.sheet.toPlainText()
+    dialog.load(verify=False)
+    assert window.doc.project.antenna.family == "efhw"
+    assert window.doc.project.rf_station.coax is not None
+    assert window.doc.project.advisor_config.target_bands_m == [10]
+
+
+def test_drawing_an_area_and_a_boundary(window, monkeypatch):
+    window.edit_station(Station(name="Home"))
+    monkeypatch.setattr(window, "_ask", lambda title, value: 8.0)
+    for tool in ("zone", "boundary"):
+        window.set_tool(tool)
+        for x, y in ((0, 0), (5, 0), (5, 5)):
+            window.click(window.views["plan"], np.array([x, y, 0.0]), None)
+        window.finish(window.views["plan"])
+    constraints = window.doc.project.constraints
+    assert constraints.zones[0].max_height_m == 8 and len(constraints.boundary_xy) == 3

@@ -1,0 +1,148 @@
+"""Main window layout: one working area with switchable views, tool palette, station altitude, terrain views."""
+
+import os
+
+import numpy as np
+import pytest
+
+if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    pytest.skip("GUI tests need a display (xvfb-run)", allow_module_level=True)
+
+from PySide6.QtWidgets import QMessageBox
+
+from bowsim.core_em.engine import Nec2ppEngine
+from bowsim.core_em.simulate import simulate_frequency
+from bowsim.gui import environment
+from bowsim.gui.document import Document
+from bowsim.gui.main import MainWindow
+from bowsim.gui.plots import horizon_angle
+from bowsim.schema.models import Origin
+from bowsim.schema.station import Station
+
+
+@pytest.fixture
+def window(qtbot, project, monkeypatch, tmp_path):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(environment, "data_directory", lambda: tmp_path / "data")
+    w = MainWindow(Document(project))
+    w.show()
+    qtbot.waitExposed(w)
+    yield w
+    w.doc.saved_revision = w.doc.revision
+    w.station = None
+    w.close()
+
+
+def test_one_area_shows_one_view_or_two_side_by_side(window):
+    area = window.area
+    assert area.shown() == ["plan"] and area.widget("plan").isVisible() and not area.widget("3d").isVisible()
+    area.show_view("front")
+    assert area.shown() == ["front"] and area.widget("front").isVisible() and not area.widget("plan").isVisible()
+    area.set_secondary("3d")
+    area.set_two_views(True)
+    assert area.shown() == ["front", "3d"] and area.widget("3d").isVisible() and area.widget("front").isVisible()
+    area.show_view("3d")  # choosing the other pane's view swaps the panes
+    assert area.shown() == ["3d", "front"] and area.widget("3d").isVisible() and area.widget("front").isVisible()
+    area.set_two_views(False)
+    assert area.shown() == ["3d"] and area.widget("3d").isVisible() and not area.widget("front").isVisible()
+    assert window.view3d.actors  # the 3D scene survived being moved between panes
+
+
+def test_result_views_wait_for_results_and_vanish_in_the_station_workspace(window):
+    area = window.area
+    assert not area._buttons["pattern"].isEnabled() and area._buttons["checks"].isEnabled()
+    station = Station(name="S", origin_wgs84=Origin(lat=54.6, lon=-3.13))
+    window.edit_station(station)
+    assert all(area._buttons[n].isHidden() for n in area.names("results"))
+    assert "pattern" not in area.shown()
+    window.open_antenna_workspace()
+    assert not area._buttons["pattern"].isHidden()
+
+
+def test_palette_offers_only_the_tools_of_the_workspace(window):
+    def visible(tool):
+        action = window.tool_actions[tool]
+        return next(not b.isHidden() for _, row in window.palette._groups for b, a in row if a is action)
+
+    assert visible("wire") and visible("select")
+    window.edit_station(Station(name="S", origin_wgs84=Origin(lat=54.6, lon=-3.13)))
+    assert visible("building") and visible("zone") and not visible("wire") and not visible("cable")
+    headings = [h for h, row in window.palette._groups if not h.isHidden()]
+    assert "FEED LINE" not in [h.text() for h in headings] and "ANTENNA" not in [h.text() for h in headings]
+
+
+def test_menus_group_tasks(window):
+    titles = [a.text().replace("&", "") for a in window.menuBar().actions()]
+    assert titles == ["File", "Edit", "Station", "Antenna", "Simulate", "Draw", "View", "Help"]
+    assert window.find_action.shortcut().toString() == "Ctrl+F" and window.find_action in window.main_bar.actions()
+
+
+def make_dem_station(window, tmp_path, height=lambda x, y: 0 * x):
+    from test_terrain import write_dem
+
+    path = tmp_path / "glo30_flat.tif"
+    write_dem(path, 54.6, -3.13, height)
+    station = Station(name="S", origin_wgs84=Origin(lat=54.6, lon=-3.13))
+    station.environment.dem_geotiff_path = str(path)
+    window.edit_station(station)
+    return path
+
+
+def test_station_altitude_comes_from_the_elevation_data_and_stays_editable(window, qtbot, tmp_path, monkeypatch):
+    make_dem_station(window, tmp_path)
+    qtbot.waitUntil(lambda: window.doc.project.project_meta.origin_wgs84.alt_m == pytest.approx(200.0, abs=0.1))
+    window.update_environment_status()
+    assert "Altitude: 200 m" in window.env_label.text()
+
+    class Typed(environment.AltitudeDialog):
+        def exec(self):
+            self.altitude.setValue(431.5)
+            return True
+
+    monkeypatch.setattr(environment, "AltitudeDialog", Typed)
+    window.altitude_dialog()
+    assert window.doc.project.project_meta.origin_wgs84.alt_m == 431.5
+    window.sync_altitude()
+    assert window.doc.project.project_meta.origin_wgs84.alt_m == 431.5  # a typed value is never overwritten
+    window.doc.edit(lambda p: environment.set_origin(p, 54.60001, -3.13001))
+    assert window.doc.project.project_meta.origin_wgs84.alt_m == 431.5  # same site: same altitude
+
+
+def test_horizon_angle_is_plain_geometry():
+    d, h = np.array([100.0, 500.0, 1000.0]), np.array([0.0, 50.0, 60.0])
+    angle, at = horizon_angle(d, h, 10.0)
+    assert at == 500.0 and angle == pytest.approx(np.degrees(np.arctan2(40, 500)))
+    assert horizon_angle(d, np.zeros(3), 10.0)[0] < 0 and horizon_angle(np.array([-5.0]), np.zeros(1), 1.0) == (0.0, 0.0)
+
+
+@pytest.mark.nec
+def test_pattern_and_terrain_views_show_the_relief(qtbot, project, tmp_path, monkeypatch):
+    from test_terrain import write_dem
+
+    from bowsim.antenna import templates
+    from bowsim.schema.models import Coax, Project, ProjectMeta, RfStation
+
+    write_dem(tmp_path / "glo30_hill.tif", 45.0, 7.0, lambda x, y: np.clip(x - 300, 0, 100))
+    hill = Project(project_meta=ProjectMeta(name="h", origin_wgs84=Origin(lat=45, lon=7, alt_m=350.0)),
+                   antenna=templates.build("vertical_radials", (0, 0, 5)),
+                   rf_station=RfStation(coax=Coax(path_xyz=[(2, 2, 1), (0, 0, 4)])))
+    hill.environment.dem_geotiff_path = str(tmp_path / "glo30_hill.tif")
+    window = MainWindow(Document(hill))
+    window.show()
+    qtbot.waitExposed(window)
+    result = simulate_frequency(hill, 14.1, "balanced", Nec2ppEngine(), convergence=False)
+    window._finished([result], window.doc.revision)
+    assert window.area.shown() == ["plan", "pattern"]  # the first results appear next to the antenna
+    assert "Terrain: INCLUDED" in window.patterns.info.text()
+    assert len(window.patterns.figure.axes) == 4  # azimuth, elevation, relief section, skyline
+    window.patterns.azimuth.setValue(90)  # the hill is to the East
+    window.area.show_view("terrain")
+    assert window.charts["terrain"].rows[0] == ["distance_m", "altitude_m"]
+    assert len(window.charts["terrain"].figure.axes) >= 3  # relief map, colour bar, section
+    east = dict(window.charts["terrain"].rows[1:])
+    assert max(east.values()) == pytest.approx(450.0, abs=1.0)  # 350 m station altitude + a 100 m hill
+    flat = simulate_frequency(hill, 14.1, "draft", Nec2ppEngine(), convergence=False)
+    window._finished([flat], window.doc.revision)
+    assert "NOT included" in window.patterns.info.text() and len(window.patterns.figure.axes) == 2
+    window.doc.saved_revision = window.doc.revision
+    window.close()

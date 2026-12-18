@@ -7,6 +7,7 @@ import pyvista as pv
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QHBoxLayout,
@@ -19,7 +20,7 @@ from pyvistaqt import QtInteractor
 
 from bowsim.gui import items as scene
 from bowsim.gui.forms import ModelForm
-from bowsim.gui.view3d import building_mesh, map_texture
+from bowsim.gui.view3d import building_mesh, feature_mesh, map_texture
 from bowsim.schema import footprint as fp
 from bowsim.schema.models import Building
 
@@ -86,6 +87,7 @@ class BuildingEditor(QDialog):
         super().__init__(window)
         self.window_, self.doc = window, window.doc
         self.building_id = building_id
+        self.feature_id: str | None = None
         self.corner: int | None = None
         self.side: int | None = None
         self._drag = None  # (kind, index, building before, grab point, preview)
@@ -107,6 +109,8 @@ class BuildingEditor(QDialog):
                  ("Make rectangular", self.make_rectangular), ("Rotate left", lambda: self.rotate(5)),
                  ("Rotate right", lambda: self.rotate(-5)), ("Add body", self.add_body)),
                 (("New building", self.new_building), ("Delete building", self.delete_building),
+                 ("Add balcony", lambda: self.add_accessory("balcony")),
+                 ("Add grille", lambda: self.add_accessory("grille")),
                  ("Undo", self.doc.undo), ("Redo", self.doc.redo), ("Top view", lambda: self.view("top")),
                  ("3D view", lambda: self.view("iso")))), strict=True):
             for text, slot in names:
@@ -130,6 +134,14 @@ class BuildingEditor(QDialog):
 
         right = QVBoxLayout()
         layout.addLayout(right)
+        self.part = QComboBox()
+        self.part.setToolTip("The building, or one of its balconies and window grilles")
+        self.part.textActivated.connect(lambda _: self.show_part(self.part.currentData()))
+        right.addWidget(self.part)
+        self.delete_part = QPushButton("Delete accessory")
+        self.delete_part.setAutoDefault(False)
+        self.delete_part.clicked.connect(lambda _=False: self.delete_accessory())
+        right.addWidget(self.delete_part)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFixedWidth(300)
@@ -173,8 +185,41 @@ class BuildingEditor(QDialog):
     def building(self) -> Building | None:
         return next((b for b in self.doc.project.environment.buildings if b.id == self.building_id), None)
 
+    def accessories(self) -> list:
+        return [f for f in self.doc.project.environment.features if f.building_id == self.building_id]
+
+    def show_part(self, feature_id: str | None) -> None:
+        self.feature_id = feature_id
+        self.refresh()
+
+    def add_accessory(self, kind: str) -> None:
+        b = self.building()
+        if b is None or self.side is None:
+            self.status.setText("First click the white handle of the wall it goes on")
+            return
+        features = self.doc.project.environment.features
+        identifier = scene.next_id(f"{kind}_", [f.id for f in features])
+        feature = fp.attached_feature(kind, identifier, b, self.side)
+        self.feature_id = identifier
+        self.status.clear()
+        self.doc.edit(lambda p: p.environment.features.append(feature))
+
+    def delete_accessory(self) -> None:
+        identifier, self.feature_id = self.feature_id, None
+        if identifier:
+            self.doc.edit(lambda p: scene.delete(p, ("feature", identifier)))
+
+    def commit_feature(self, name: str, value) -> None:
+        identifier = self.feature_id
+
+        def apply(project):
+            target = scene.model_of(project, ("feature", identifier))
+            setattr(target, name, value() if callable(value) else value)
+
+        self.doc.edit(apply)
+
     def show_building(self, identifier: str) -> None:
-        self.building_id, self.corner, self.side = identifier, None, None
+        self.building_id, self.corner, self.side, self.feature_id = identifier, None, None, None
         self.refresh()
 
     def commit(self, building: Building) -> bool:
@@ -186,7 +231,14 @@ class BuildingEditor(QDialog):
         def apply(project):
             buildings = project.environment.buildings
             index = next(i for i, b in enumerate(buildings) if b.id == building.id)
+            old, new = np.array(buildings[index].footprint_xy), np.array(building.footprint_xy)
             buildings[index] = building
+            # Balconies and grilles go with a building that is moved as a whole.
+            if old.shape == new.shape and np.allclose(new - old, new[0] - old[0], atol=2e-3):
+                dx, dy = new[0] - old[0]
+                for f in project.environment.features:
+                    if f.building_id == building.id:
+                        f.points_xy = [(round(float(x + dx), 3), round(float(y + dy), 3)) for x, y in f.points_xy]
 
         self.status.clear()
         return self.doc.edit(apply)
@@ -281,15 +333,27 @@ class BuildingEditor(QDialog):
         old = self.scroll.takeWidget()
         if old:
             old.deleteLater()  # the form that sent the change may still be running
+        feature = next((f for f in self.accessories() if f.id == self.feature_id), None)
+        self.feature_id = feature.id if feature else None
+        self.part.clear()
+        self.part.addItem("Building", None)
+        for f in self.accessories():
+            self.part.addItem(f.id, f.id)
+        self.part.setCurrentIndex(max(0, self.part.findData(self.feature_id)))
+        self.delete_part.setEnabled(feature is not None)
         if b:
-            self.scroll.setWidget(ModelForm(b, self.commit_field, {}, exclude=("id",)))
+            self.scroll.setWidget(
+                ModelForm(feature, self.commit_feature, {}, exclude=("id", "type", "building_id")) if feature
+                else ModelForm(b, self.commit_field, {}, exclude=("id",)))
+            for button in self.scroll.widget().findChildren(QPushButton):
+                button.setAutoDefault(False)  # Enter in a field must not press "Add row"
             if self.corner is not None and self.corner >= len(b.footprint_xy):
                 self.corner = None
             if b.roof.type != "flat" and len(b.footprint_xy) != 4:
                 self.status.setText("A pitched roof needs 4 corners: use Make rectangular, or build the house from "
                                     "rectangles with Add body")
         for name in ("Add corner", "Remove corner", "Make rectangular", "Rotate left", "Rotate right", "Add body",
-                     "Delete building"):
+                     "Delete building", "Add balcony", "Add grille"):
             self.buttons[name].setEnabled(b is not None)
         self.draw()
         if b and self._framed != b.id:
@@ -310,6 +374,9 @@ class BuildingEditor(QDialog):
             if b is None or other.id != b.id:
                 for mesh, _ in building_mesh(other):
                     self._add(mesh, color="#b0bec5", opacity=0.25, show_edges=True)
+        for f in self.doc.project.environment.features:
+            for mesh, colour, opacity in feature_mesh(f):
+                self._add(mesh, color="#ffd600" if f.id == self.feature_id else colour, opacity=opacity)
         if b is not None:
             for mesh, colour in building_mesh(b):
                 self._add(mesh, color=colour, opacity=0.6, show_edges=True, line_width=2)

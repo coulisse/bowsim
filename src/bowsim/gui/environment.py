@@ -6,7 +6,7 @@ from math import hypot
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, QThread, Signal
-from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QCheckBox, QLabel
 
 from bowsim.gui.dialogs import Form, spin
 from bowsim.schema.footprint import mark_house
@@ -27,6 +27,8 @@ def set_origin(project: Project, lat: float, lon: float, alt_m: float = 0.0) -> 
     """
     old = project.project_meta.origin_wgs84
     new = Origin(lat=lat, lon=lon, alt_m=alt_m)
+    if alt_m == 0.0 and old and hypot(*origin_offset(old, new)) <= SAME_SITE_M:
+        new.alt_m = old.alt_m  # the same site keeps its altitude
     if old and (abs(old.lat - lat) > 1e-7 or abs(old.lon - lon) > 1e-7):
         offset = origin_offset(old, new)
         if hypot(*offset) <= SAME_SITE_M:
@@ -37,6 +39,28 @@ def set_origin(project: Project, lat: float, lon: float, alt_m: float = 0.0) -> 
             project.environment.dem_geotiff_path = None
     project.project_meta.origin_wgs84 = new
     mark_house(project.environment.buildings)
+
+
+class AltitudeDialog(Form):
+    """Altitude of the station above sea level: taken from the elevation data, or typed."""
+
+    def __init__(self, parent, altitude: float, from_data: float | None) -> None:
+        super().__init__(parent, "Altitude above sea level")
+        self.altitude = spin(altitude, -500.0, 9000.0, 1.0)
+        self.altitude.setDecimals(1)
+        self.form.addRow("Altitude (m)", self.altitude)
+        self.use_data = QCheckBox("Take it from the elevation data")
+        self.use_data.setEnabled(from_data is not None)
+        if from_data is not None:
+            self.use_data.setText(f"Take it from the elevation data ({from_data:.1f} m)")
+            self.use_data.toggled.connect(lambda on: on and self.altitude.setValue(from_data))
+        self.form.addRow(self.use_data)
+        note = QLabel("OpenStreetMap does not hold ground elevation. The elevation data is Copernicus GLO-30: a "
+                      "surface model with 30 m spacing, so a few metres of error are normal.\nThe altitude is "
+                      "reported with the results; the simulation measures heights above the local ground.")
+        note.setWordWrap(True)
+        note.setMaximumWidth(420)
+        self.form.addRow(note)
 
 
 class DownloadDialog(Form):

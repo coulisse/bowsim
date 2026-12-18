@@ -14,16 +14,16 @@ HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solve
 | M1: engine and CLI | Complete: all tests pass with nec2++ 2.3.5 |
 | M2: graphical application | Implemented; automated tests pass; **manual testing still to be done** |
 | M3: terrain and buildings | Implemented; automated tests pass; **manual testing still to be done**; not compared with measurements |
-| M4, M5 | Not started |
+| M4: Antenna Advisor | Implemented; automated tests pass; **manual testing still to be done** |
+| M5 | Not started |
 
-![Scene, 3D lobe and pattern cuts](docs/screenshots/patterns.png)
+![Plan view and radiation pattern side by side](docs/screenshots/workspace.png)
+![Radiation pattern, relief section and skyline](docs/screenshots/patterns.png)
+![Relief around the station and section towards one azimuth](docs/screenshots/terrain.png)
 ![Current distribution](docs/screenshots/currents.png)
 
-![Map in plan view and relief around the station](docs/screenshots/terrain.png)
-![Terrain profile towards one azimuth](docs/screenshots/terrain_profile.png)
-
-(Screenshots of the running program, rendered on a virtual X display. The place shown is Keswick, UK, with a
-fictitious antenna. Map and buildings © OpenStreetMap contributors; elevation: Copernicus DEM GLO-30.)
+(Screenshots of the running program, rendered on a virtual X display. The ground in these screenshots is a
+SYNTHETIC hill and the antenna is fictitious; no real place or measurement is shown.)
 
 ## Features
 
@@ -58,7 +58,13 @@ Terrain and surroundings (M3):
 - Building import from OpenStreetMap, editable; guessed heights and materials are marked "est." and listed
   in the warnings until you change them.
 - Radiation pattern over the terrain profiles (reflection and wedge diffraction), with the flat-ground curve
-  for comparison and a terrain profile plot.
+  for comparison. The `Pattern` view is large and says whether the relief was used (and why not); with terrain
+  it adds the relief section along the chosen azimuth, the skyline seen from the antenna all round, and the
+  sector hidden by hills on the elevation cut. The `Terrain` view shows the relief around the station as the
+  simulation sees it.
+- Station altitude above sea level: taken from the elevation data (OpenStreetMap does not hold ground
+  elevation) and editable in `Station > Altitude above sea level…`. It labels the relief views and the status
+  bar; it does not change the simulation, which measures heights above the local ground.
 
 Planned or missing:
 
@@ -85,8 +91,24 @@ uv run bowsim-gui examples/efhw_station.json
 ```
 
 In the GUI: draw or edit the scene, press F5 to choose bands or frequencies and simulate. The station
-position is under `Project` in the project tree. `Simulation > NEC-2 solver location` selects
+position is under `Station > Position on the map…`. `Simulate > NEC-2 solver location` selects
 `nec2++` if it is not on the `PATH`.
+
+## The window
+
+- **One large working area.** The bar above it chooses the view: `Plan / map`, `3D`, `Front`, `Side`, and, once
+  there are results, `Pattern`, `Terrain`, `SWR`, `R/X`, `Losses`, `Currents`, `Summary`, `Assumptions` and
+  `Checks` (Ctrl+1 to Ctrl+9 also work). `Two views` (Ctrl+\) shows a second view next to the first, for
+  example the plan and the pattern; a view that is already shown in the other pane swaps places.
+- **Tools** on the left, in titled groups. Only the tools of the current workspace are shown.
+- **Properties**, and **Project** with **Layers** as a tab, on the right. All panels can be closed and
+  reopened from `View > Panels`.
+- **One toolbar**: the switch between the Station and the Antenna workspace, open/save, undo/redo,
+  `Find antennas`, `Simulate`, `Fit all`. Snap, grid, working height and typed coordinates are in the bar
+  under the drawing views.
+- **Menus by task**: `File` (files), `Edit`, `Station` (workspace, my stations, position, altitude,
+  download, buildings, map), `Antenna` (templates, finding antennas), `Simulate`, `Draw` (the same tools as the
+  palette), `View`, `Help`.
 
 ## Stations and antennas
 
@@ -95,8 +117,8 @@ position is under `Project` in the project tree. `Simulation > NEC-2 solver loca
 
 A **station** is your house and surroundings, described once. An **antenna** project uses a station.
 
-1. `My stations…` (second toolbar) > `New…`: the Station workspace opens.
-2. `Station position`: search an address (or type a locator or coordinates), drag and zoom the map, click
+1. `Station > My stations…` > `New…`: the Station workspace opens.
+2. `Station > Position on the map…`: search an address (or type a locator or coordinates), drag and zoom the map, click
    on your house, `Use this position`. Then choose what to download (elevation, buildings).
 3. Draw or correct your house, trees, poles, anchor points and the shack. `Save station`.
 4. `New` > choose the station > `New antenna here`. The station is shown but cannot be moved by mistake.
@@ -122,6 +144,13 @@ The building under the station position is **your house** and is drawn in blue (
   roof); click a yellow handle and use `Remove corner`.
 - `Make rectangular` replaces an irregular OpenStreetMap outline: pitched roofs need 4 corners.
 - Wall and roof materials, floors, gutters and exact coordinates are in the panel on the right.
+
+**Balconies and window grilles:** click a white handle, then `Add balcony` or `Add grille`; choose the item in
+the list at the top right to set its size, height and material. **Fences, gates and pools:** draw them in the
+plan view with `Fence / gate` and `Pool`, then select one to edit it. Metal parts and concrete balcony floors
+enter the simulation as wire grids. Pools and non-metal fences are drawn but not simulated (a metal above-ground
+pool wall is, if its material is `metal` and its height above zero). Balconies and grilles move with their building
+when it is moved, not when single walls are reshaped.
 
 Moving the station by less than 1 km keeps every object where it is on Earth. A longer move removes the
 imported buildings and elevation.
@@ -152,6 +181,34 @@ How it works: NEC solves the antenna currents over flat ground; the far field is
 currents over the elevation profile of each azimuth, adding one reflection (Fresnel) and one edge
 diffraction (UTD, Kouyoumjian-Pathak, with Luebbers' coefficients for lossy ground) per ray.
 
+## Finding antennas
+
+1. In the Station workspace draw one or more **antenna areas** (`Antenna area`: a garden or a roof, with the
+   highest point allowed above ground) and, if you like, the **property boundary**. Anchor points are used too.
+   `Save station`.
+2. In the Antenna workspace choose `Find antennas`: bands (and which have priority), DX against NVIS, DX
+   directions, acceptable SWR, lowest wire height, antenna types and search effort.
+3. The result is a ranking with a build sheet for each antenna (positions of supports, cut lengths,
+   transformer, coax). `Load and verify` puts it in the scene and opens the simulation settings.
+
+Antennas with more usable bands (SWR within the limit, or any band when the station has a tuner; priority bands
+count double) come first, then the higher score.
+
+The search uses differential evolution (SciPy, fixed seed, all cores). Each design must keep its supports in an
+area or on an anchor, stay inside the boundary and outside buildings and forbidden volumes. Designs are compared
+with the `draft` preset at each band centre; the best of each type is then recomputed with `balanced`. The
+**score** is a ranking aid, not a physical quantity: the weighted mean realised gain at 5-20 degrees (DX) and
+60-90 degrees (NVIS) elevation, minus 6 dB per doubling of SWR above the accepted value (without an ATU) and up
+to 6 dB times the cable-current weight for current on the coax shield.
+
+![Antenna search](docs/screenshots/advisor.png)
+
+**Read the build sheet before building:** a low SWR can come from current on the outside of the coax, which
+makes the cable part of the antenna. The sheet shows it per band and warns.
+
+Not optimised: coils, traps, chokes and matching lines. Transformer losses are taken as zero. Mechanical loads
+are not checked. A support is assumed to be a mast anywhere in an area.
+
 ## Command line
 
 ```sh
@@ -167,7 +224,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run with nec2++ 2.3.5 (commit 507341f): 151 tests passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
+Run with nec2++ 2.3.5 (commit 507341f): 172 tests passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |
@@ -223,7 +280,7 @@ position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, 
 - The ground rod is a resistor on a raised stub; radials are raised. Ground losses are uncertain.
 - Wire insulation is an equivalent inductance. Radius steps in tubes are not corrected.
 - Only flat and gable roofs on 4 corners enter the simulation; other roofs are drawn but listed as excluded.
-  Balconies, window grilles, fences, gates and pools cannot be described yet.
+- Metal grilles and railings are coarse wire frames: single bars are not resolved. Water cannot be modelled.
 - Where the wire grids of adjoining buildings would overlap, only the first building's wires are kept.
 - Building dielectrics cannot be represented; walls are resistively loaded grids (rough estimate).
 - Trees are included only if `trunk_sigma_s_m` is given: no sourced default exists.
