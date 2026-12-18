@@ -178,3 +178,34 @@ def test_dialog_explains_overlapping_objects_and_selects_them(window, qtbot):
     text = dialog.status.text()
     assert "overlap" in text and "ValueError" not in text and "selected" in text
     assert sorted(r[1] for r in window.doc.selection) == ["mast_2", "pole_1"]
+
+
+@pytest.mark.nec
+def test_each_design_is_reported_as_soon_as_it_passes_the_check(engine):
+    events = []
+    project = site(target_bands_m=[20], family_priorities=["dipole", "efhw"], effort="quick")
+    project.rf_station.atu.location = "shack"
+    outcome = search.search(project, workers=1, progress=lambda d, t, text: events.append(("progress", text)),
+                            found=lambda c: events.append(("found", c.family)))
+    found = [e for e in events if e[0] == "found"]
+    assert [f for _, f in found] == [c.family for c in sorted(outcome.candidates, key=lambda c: c.family != "dipole")]
+    first = events.index(found[0])
+    assert any("EFHW" in t or "End-fed" in t for k, t in events[first:] if k == "progress")  # the search went on after it
+
+
+@pytest.mark.nec
+def test_dialog_table_fills_while_the_search_runs(window, qtbot, engine, monkeypatch):
+    monkeypatch.setenv("BOWSIM_NEC2", engine.executable)
+    dialog = AdvisorDialog(window)
+    qtbot.addWidget(dialog)
+    for band, (use, _) in dialog.bands.items():
+        use.setChecked(band == 20)
+    for key, box in dialog.families.items():
+        box.setChecked(key in ("dipole", "efhw"))
+    dialog.effort.setCurrentIndex(dialog.effort.findData("quick"))
+    dialog.start(workers=1)
+    qtbot.waitUntil(lambda: dialog.table.rowCount() >= 1, timeout=300000)
+    assert not dialog.start_button.isEnabled()  # the first row is there while the search is still running
+    assert dialog.sheet.toPlainText()
+    qtbot.waitUntil(lambda: dialog.start_button.isEnabled(), timeout=300000)
+    assert dialog.table.rowCount() == 2

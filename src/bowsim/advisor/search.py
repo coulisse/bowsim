@@ -252,10 +252,12 @@ def station_faults(project: Project) -> None:
 
 
 def search(project: Project, workers: int | None = None, executable: str | None = None, progress=None,
-           cancel=None) -> Outcome:
+           cancel=None, found=None) -> Outcome:
     """Optimise every family, then check the best of each with the balanced preset.
 
-    ``progress(done, total, text)`` is called between generations; ``cancel`` is a threading.Event.
+    ``progress(done, total, text)`` is called between generations; ``cancel`` is a threading.Event;
+    ``found(candidate)`` is called as soon as a family has a design that passed the detailed check, so that a
+    caller can show results while the search goes on.
     """
     if not project.constraints.zones and not project.constraints.anchors:
         raise ValueError("define where the antenna may go first: draw an antenna area or anchor points "
@@ -334,6 +336,8 @@ def search(project: Project, workers: int | None = None, executable: str | None 
                 outcome.rejected[family] = candidate
             else:
                 outcome.candidates.append(candidate)
+                if found:
+                    found(candidate)
             report(f"{name}: done. {promising} of {tried} designs tried so far could work", 1)
     finally:
         if pool:

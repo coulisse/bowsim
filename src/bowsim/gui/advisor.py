@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from bowsim.advisor.report import build_sheet
-from bowsim.advisor.search import EFFORT, FAMILIES, Outcome, StationError, families, search, usable_bands
+from bowsim.advisor.search import EFFORT, FAMILIES, Outcome, StationError, families, rank, search, usable_bands
 from bowsim.core_em.engine import Cancelled
 from bowsim.gui import items as scene
 from bowsim.schema.catalogues import BANDS
@@ -41,6 +41,7 @@ class Search(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
     station_fault = Signal(str, list)
+    found = Signal(object)
 
     def __init__(self, project: Project, workers: int | None = None, solver: str | None = None) -> None:
         super().__init__()
@@ -49,7 +50,8 @@ class Search(QThread):
 
     def run(self) -> None:
         try:
-            outcome = search(self.project, self.workers, self.solver, progress=self.progress.emit, cancel=self.cancel)
+            outcome = search(self.project, self.workers, self.solver, progress=self.progress.emit, cancel=self.cancel,
+                             found=self.found.emit)
         except Cancelled:
             self.failed.emit("Search cancelled")
         except StationError as error:
@@ -199,7 +201,9 @@ class AdvisorDialog(QDialog):
         self.save_button.setEnabled(False)
         self.project = self.doc.project.model_copy(deep=True)
         self.thread = Search(self.project, workers, self.window_.solver())
+        self.outcome = Outcome([], {})
         self.thread.progress.connect(self._progress)
+        self.thread.found.connect(self._found)
         self.thread.succeeded.connect(self.show_outcome)
         self.thread.failed.connect(self.status.setText)
         self.thread.station_fault.connect(self._station_fault)
@@ -228,21 +232,40 @@ class AdvisorDialog(QDialog):
         self.start_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
 
-    def show_outcome(self, outcome: Outcome) -> None:
-        self.outcome = outcome
-        self.bar.setValue(self.bar.maximum())
-        self.table.setRowCount(len(outcome.candidates))
-        for row, c in enumerate(outcome.candidates):
+    def _found(self, candidate) -> None:
+        """A design passed the detailed check: put it in the table now, without waiting for the other families."""
+        chosen = self.selected()
+        self.outcome.candidates.append(candidate)
+        self.outcome.candidates.sort(key=lambda c: rank(self.project, c), reverse=True)
+        self._fill()
+        if chosen:
+            self.table.selectRow(self.outcome.candidates.index(chosen))
+        elif len(self.outcome.candidates) == 1:
+            self.table.selectRow(0)
+
+    def _fill(self) -> None:
+        candidates = self.outcome.candidates
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(candidates))
+        for row, c in enumerate(candidates):
             swr = "   ".join(f"{b.band} m: {b.swr:.1f}" for b in c.bands)
             usable = f"{len(usable_bands(self.project, c.bands))} of {len(c.bands)}"
             for column, text in enumerate((FAMILIES[c.family], usable, f"{c.score:.1f}", swr)):
                 self.table.setItem(row, column, QTableWidgetItem(text))
+        self.table.blockSignals(False)
+        self._show_sheet()
+
+    def show_outcome(self, outcome: Outcome) -> None:
+        chosen = self.selected()
+        self.outcome = outcome
+        self.bar.setValue(self.bar.maximum())
+        self._fill()
         missing = "".join(f"\n{FAMILIES[f]}: {why}" for f, why in outcome.rejected.items())
         self.status.setText(f"{len(outcome.candidates)} antennas, best first: more usable bands (SWR within the "
                             f"limit, or any with a tuner), then higher score (mean gain in dBi minus penalties for "
                             f"SWR and cable current).{missing}")
         if outcome.candidates:
-            self.table.selectRow(0)
+            self.table.selectRow(outcome.candidates.index(chosen) if chosen in outcome.candidates else 0)
 
     def selected(self):
         row = self.table.currentRow()

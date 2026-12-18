@@ -24,6 +24,7 @@
 - PyNEC solver (default, in a worker process) beside the external nec2++; `run.bat` for Windows.
 - Separate stations and antenna folders; antenna files name their station instead of copying it.
 - Python pinned to 3.12.
+- The Advisor table fills as designs pass the detailed check, family by family, without waiting for the whole search.
 - The Advisor shows how many of the designs tried so far could work (fit the site and have a usable band).
 
 - Antenna templates: V dipole, vertical dipole, sloper, G5RV, ground plane, quad loop, delta loop with 1-3 elements, Moxon

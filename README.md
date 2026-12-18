@@ -257,7 +257,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run on Python 3.12 with PyNEC 2.4.1: 222 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); with nec2++ 2.3.5 (commit 507341f) also installed: 225 passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 226 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); with nec2++ 2.3.5 (commit 507341f) also installed: 229 passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |
