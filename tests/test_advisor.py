@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QMessageBox
 from bowsim.advisor import placement, search
 from bowsim.advisor.report import build_sheet
 from bowsim.antenna import templates
-from bowsim.core_em.engine import Nec2ppEngine
+from bowsim.core_em.engine import make_engine
 from bowsim.gui import environment
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
@@ -27,7 +27,7 @@ def site(**config):
 
 @pytest.fixture
 def engine():
-    return Nec2ppEngine()
+    return make_engine()
 
 
 def test_rules_of_the_site():

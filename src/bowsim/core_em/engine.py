@@ -1,4 +1,4 @@
-"""Replaceable NEC engine interface. The solver is an external program: nothing GPL is imported."""
+"""Replaceable NEC engine interface: PyNEC (default, in a worker process) or the external nec2++ program."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ class Cancelled(EngineError):
 
 
 class NecEngine(ABC):
+    executable: str  # what make_engine needs to build the same engine in another process
+
     @abstractmethod
     def run(self, deck: str) -> NecResult: ...
 
@@ -64,3 +66,16 @@ class Nec2ppEngine(NecEngine):
             if proc.returncode != 0 or not output.exists():
                 raise EngineError(f"NEC failed (exit {proc.returncode}): {log.read_text(errors='replace').strip()}")
             return parse_output(output.read_text(errors="replace"))
+
+
+PYNEC = "pynec"
+
+
+def make_engine(solver: str | None = None) -> NecEngine:
+    """The engine for a solver setting: a path to nec2++, ``"pynec"``, or None for the BOWSIM_NEC2 variable, then PyNEC."""
+    solver = solver or os.environ.get("BOWSIM_NEC2") or PYNEC
+    if solver == PYNEC:
+        from bowsim.core_em.pynec_engine import PyNecEngine
+
+        return PyNecEngine()
+    return Nec2ppEngine(solver)

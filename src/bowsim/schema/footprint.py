@@ -155,3 +155,26 @@ def mark_house(buildings: list[Building]) -> bool:
         for b in buildings:
             b.is_host = b is hits[0]
     return bool(hits)
+
+
+PITCH_M = 2.0  # ridge above the eaves when a roof is first made pitched
+
+
+def ensure_roof(building) -> None:
+    """A pitched roof needs a ridge above the eaves: give it one when the type was just changed."""
+    if building.roof.type != "flat" and (building.roof.ridge_height_m or 0) <= building.eave_height_m:
+        building.roof.ridge_height_m = building.eave_height_m + PITCH_M
+
+
+def nearest_on_outline(footprint: list[tuple[float, float]], point: tuple[float, float]) -> tuple[tuple[float, float], float]:
+    """Closest point of a footprint's outline to ``point``, and the distance to it."""
+    best, best_d = footprint[0], float("inf")
+    px, py = point
+    for (ax, ay), (bx, by) in zip(footprint, [*footprint[1:], footprint[0]], strict=True):
+        dx, dy = bx - ax, by - ay
+        t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+        cx, cy = ax + t * dx, ay + t * dy
+        d = ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
+        if d < best_d:
+            best, best_d = (cx, cy), d
+    return (round(best[0], 3), round(best[1], 3)), best_d

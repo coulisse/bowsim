@@ -5,9 +5,10 @@ from __future__ import annotations
 from math import hypot
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, QThread, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QCheckBox, QLabel
 
+from bowsim import paths
 from bowsim.gui.dialogs import Form, spin
 from bowsim.schema.footprint import mark_house
 from bowsim.schema.models import Origin, Project
@@ -16,7 +17,7 @@ from bowsim.terrain_gis import dem, osm
 
 
 def data_directory() -> Path:
-    return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / "bowsim"
+    return paths.data_directory()
 
 
 def set_origin(project: Project, lat: float, lon: float, alt_m: float = 0.0) -> None:

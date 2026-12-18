@@ -19,7 +19,15 @@
 - Pattern view with the relief section, the terrain skyline and the sector hidden by hills; Terrain view with a
   relief map; both state whether terrain was used.
 
+- Terrain edits (hills and hollows) in the 3D ground, the relief views and the far field (project schema 1.4).
+- Downpipes are placed by clicking on a wall; roofs are drawn on any footprint; the 3D view turns with the left button.
+- PyNEC solver (default, in a worker process) beside the external nec2++; `run.bat` for Windows.
+- Separate stations and antenna folders; antenna files name their station instead of copying it.
+- Python pinned to 3.12.
+
 ### Fixed
+- The window title lost its asterisk only after the next edit; a pitched roof chosen in the property form had no ridge and
+  was neither drawn nor modelled; a selected object looked the same as the others in 3D.
 - Returning to the Antenna workspace with an unlinked file now offers the station just edited.
 - Moving the station by less than 1 km no longer discards imported buildings and elevation.
 - The antenna search keeps wires far enough from walls, and tries the next design when the best one fails the
@@ -28,6 +36,8 @@
 - Adjoining buildings no longer produce overlapping wires in the NEC model.
 
 ### Changed
+- **Licence: GPL-3.0-or-later** (was MIT), because the solver is now PyNEC (GPL). `bowsim.md` is updated.
+- `PV panel` is called `Solar panel (PV)`.
 - Main window: one large working area with switchable views (plan/map, 3D, front, side, results), optional second
   view side by side, a grouped tool palette, a single toolbar and menus grouped by task. Results are views of the
   working area instead of a separate panel.

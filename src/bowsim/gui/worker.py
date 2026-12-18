@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Signal
 
-from bowsim.core_em.engine import Cancelled, Nec2ppEngine
+from bowsim.core_em.engine import Cancelled, NecEngine
 from bowsim.core_em.simulate import simulate_frequency
 from bowsim.schema.models import Project
 
@@ -15,7 +15,7 @@ class Simulation(QThread):
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, project: Project, frequencies: list[float], preset: str, engine: Nec2ppEngine,
+    def __init__(self, project: Project, frequencies: list[float], preset: str, engine: NecEngine,
                  convergence: bool) -> None:
         super().__init__()
         self.project, self.frequencies, self.preset = project, frequencies, preset

@@ -5,7 +5,7 @@ import pytest
 
 from bowsim.antenna import templates
 from bowsim.core_em.deck import PatternGrid, write_deck
-from bowsim.core_em.engine import Nec2ppEngine
+from bowsim.core_em.engine import make_engine
 from bowsim.core_em.mesher import mesh
 from bowsim.schema.models import Coax, Ground, Project, ProjectMeta, RfStation
 from bowsim.terrain_gis import farfield
@@ -68,7 +68,7 @@ def test_flat_terrain_matches_nec_radiation_pattern(name, f):
     project = Project(project_meta=ProjectMeta(name=name), antenna=templates.build(name, (0, 0, 10)),
                       rf_station=RfStation(coax=Coax(path_xyz=[(2, 2, 1), (0, 0, 9)])))
     model = mesh(project, f, "balanced")
-    nec = Nec2ppEngine().run(write_deck(model, f, ground, PatternGrid(5)))
+    nec = make_engine().run(write_deck(model, f, ground, PatternGrid(5)))
     starts, ends, *_ = model.segment_arrays()
     elevations = 90 - np.unique(nec.pattern[:, 0])
     azimuths = np.arange(0.0, 360, 15)
@@ -131,14 +131,14 @@ def test_simulation_over_a_hill_differs_only_towards_the_hill(tmp_path):
                       antenna=templates.build("vertical_radials", (0, 0, 5)),
                       rf_station=RfStation(coax=Coax(path_xyz=[(2, 2, 1), (0, 0, 4)])))
     project.environment.dem_geotiff_path = str(tmp_path / "hill.tif")
-    result = simulate_frequency(project, 14.1, "balanced", Nec2ppEngine(), convergence=False)
+    result = simulate_frequency(project, 14.1, "balanced", make_engine(), convergence=False)
     assert result.full.flat_pattern is not None and result.reference.flat_pattern is None
     low = result.difference[result.difference[:, 1] == 5]
     east, west = (low[low[:, 0] == a][0, 4] for a in (90, 270))
     assert east < west - 3  # the hill shields the East at low elevation
-    fine = simulate_frequency(project, 14.1, "high_accuracy", Nec2ppEngine(), convergence=False)
+    fine = simulate_frequency(project, 14.1, "high_accuracy", make_engine(), convergence=False)
     assert set(np.diff(np.unique(fine.full.pattern[:, 0]))) == {5.0} and len(fine.difference) == len(fine.full.pattern)
-    flat = simulate_frequency(project, 14.1, "draft", Nec2ppEngine(), convergence=False)
+    flat = simulate_frequency(project, 14.1, "draft", make_engine(), convergence=False)
     assert flat.full.flat_pattern is None and any("draft" in w for w in flat.full.warnings)
 
 

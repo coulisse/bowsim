@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import shutil
 from pathlib import Path
@@ -7,7 +8,7 @@ import pytest
 from bowsim.schema.models import load_project
 
 EXAMPLE = Path(__file__).parents[1] / "examples" / "efhw_station.json"
-HAS_NEC = shutil.which(os.environ.get("BOWSIM_NEC2") or "nec2++") is not None
+HAS_NEC = shutil.which(os.environ.get("BOWSIM_NEC2") or "nec2++") is not None or importlib.util.find_spec("PyNEC")
 
 
 @pytest.fixture

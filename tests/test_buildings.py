@@ -4,7 +4,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtWidgets import QMessageBox
 
 from bowsim.core_em.deck import PatternGrid, write_deck
-from bowsim.core_em.engine import Nec2ppEngine
+from bowsim.core_em.engine import make_engine
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_model
 from bowsim.gui import environment
@@ -197,5 +197,5 @@ def test_very_short_walls_give_a_geometry_nec_accepts(project):
     outline = [(5, 5), (13, 5), (13, 11), (9, 11), (8.8, 11.05), (5, 11)]
     project.environment.buildings = [house("h", outline, wall_material="reinforced_concrete")]
     model = mesh(project, 3.65, "balanced")
-    Nec2ppEngine().run(write_deck(model, 3.65, project.environment.ground_type, PatternGrid(10), "test"))
+    make_engine().run(write_deck(model, 3.65, project.environment.ground_type, PatternGrid(10), "test"))
     assert any("merged" in text for text in model.assumptions)

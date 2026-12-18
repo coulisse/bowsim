@@ -15,10 +15,11 @@ from bowsim.gui.document import Document
 from bowsim.terrain_gis import enu
 
 AXES = {"plan": (0, 1), "front": (0, 2), "side": (1, 2)}
-COLOURS = {"building": "#8d6e63", "pv": "#1a237e", "downpipe": "#546e7a", "obstacle": "#2e7d32",
+COLOURS = {"building": "#ad1457", "pv": "#1a237e", "downpipe": "#546e7a", "obstacle": "#2e7d32",
            "anchor": "#6a1b9a", "box": "#c62828", "node": "#e65100", "conductor": "#e65100", "load": "#00838f",
            "feed": "#d50000", "source": "#d50000", "cable": "#212121", "choke": "#0277bd", "radial": "#795548",
-           "shack": "#37474f", "feature": "#00695c", "zone": "#2e9d3a", "boundary": "#d500f9"}
+           "shack": "#37474f", "feature": "#00695c", "zone": "#2e9d3a", "boundary": "#d500f9",
+           "earthwork": "#8d6e63"}
 MATERIAL = {"reinforced_concrete": "#9e9e9e", "brick": "#c1694f", "wood": "#a67c52", "metal_frame": "#78909c"}
 MY_HOUSE = "#1e6fd9"
 PIXELS = 9  # pick and snap radius
@@ -77,6 +78,9 @@ class Canvas(QWidget):
                 p[h], p[v] = ch[h], cv[v]
                 corners.append(p)
             return corners
+        if item.radius and self.projection == "plan":
+            angles = np.linspace(0, 2 * np.pi, 65)
+            return [item.points[0] + [item.radius * np.sin(a), item.radius * np.cos(a), 0.0] for a in angles]
         if self.projection != "plan" and item.height and item.ref[0] in ("building", "obstacle", "downpipe"):
             top = [p + [0, 0, item.height] for p in item.points]
             if item.closed:
@@ -120,6 +124,19 @@ class Canvas(QWidget):
                     painter.setBrush(QColor(46, 157, 58, 45))
                     painter.drawPolygon(QPolygonF(path))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
+            if selected and self.projection == "plan" and len(path) > 2 and kind in ("building", "zone", "feature", "box", "pv"):
+                fill = QColor(colour)
+                fill.setAlpha(70)  # the selection takes the colour of its tool button
+                painter.setBrush(fill)
+                painter.drawPolygon(QPolygonF(path))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            if kind == "earthwork" and self.projection == "plan":
+                painter.setPen(QPen(colour, 4 if selected else 2, Qt.PenStyle.DashLine))
+                e = scene.model_of(self.doc.project, item.ref)
+                if e.inner_m:
+                    centre = self.to_screen(item.points[0])
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawEllipse(centre, e.inner_m * self.scale, e.inner_m * self.scale)
             if house and self.projection == "plan":
                 painter.setBrush(QColor(30, 111, 217, 70))
                 painter.drawPolygon(QPolygonF(path))

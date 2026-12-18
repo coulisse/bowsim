@@ -114,7 +114,7 @@ def test_opening_an_antenna_uses_the_newer_station(window, tmp_path):
     station.environment.buildings.append(house(height=9))
     window.library().save(station)
     window.open(str(path))
-    assert window.doc.project.environment.buildings[0].eave_height_m == 9 and window.doc.dirty
+    assert window.doc.project.environment.buildings[0].eave_height_m == 9 and not window.doc.dirty
     assert load_project(path).environment.buildings == []  # the file changes only when saved
 
 
@@ -178,3 +178,38 @@ def test_position_picker_search(window, qtbot):
 def test_coordinates_parsing():
     assert geocode.parse_coordinates("45.1 7.6") == (45.1, 7.6)
     assert geocode.parse_coordinates("Via Roma 1") is None and geocode.parse_coordinates("99, 1") is None
+
+
+def test_antenna_file_names_its_station_instead_of_containing_it(window, tmp_path):
+    from bowsim.schema.station import load_antenna
+
+    station = Station(name="Home")
+    station.environment.buildings.append(house())
+    window.library().save(station)
+    window.new_antenna(station)
+    anchors = window.doc.project.constraints.anchors
+    path, copy = tmp_path / "a.json", tmp_path / "copy.json"
+    window._write(str(path), standalone=False)
+    window._write(str(copy), standalone=True)
+
+    stored = load_project(path)
+    assert stored.project_meta.station_id == station.id and stored.environment.buildings == []
+    assert stored.project_meta.origin_wgs84 is None and stored.constraints.anchors == anchors
+    assert [b.id for b in load_project(copy).environment.buildings] == ["home"]  # the standalone copy carries it
+
+    project, problem = load_antenna(path, window.library())
+    assert problem is None and [b.id for b in project.environment.buildings] == ["home"]
+    window.open(str(path))
+    assert [b.id for b in window.doc.project.environment.buildings] == ["home"] and not window.doc.dirty
+
+    other = Library(tmp_path / "elsewhere")  # the station is not there: say so, do not invent one
+    project, problem = load_antenna(path, other)
+    assert "Home" in problem and project.environment.buildings == []
+    assert load_antenna(copy, other)[0].environment.buildings[0].id == "home"
+
+
+def test_stations_and_antennas_live_in_different_folders(tmp_path):
+    from bowsim import paths
+
+    assert paths.stations_directory(tmp_path).name == "stations" and paths.antennas_directory(tmp_path).name == "antennas"
+    assert paths.stations_directory(tmp_path) != paths.antennas_directory(tmp_path)

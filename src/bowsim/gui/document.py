@@ -42,6 +42,7 @@ class Document(QObject):
     selection_changed = Signal()
     layers_changed = Signal()
     message = Signal(str)
+    saved = Signal()  # the saved state changed: the title may lose its asterisk
 
     def __init__(self, project: Project | None = None) -> None:
         super().__init__()
@@ -137,7 +138,13 @@ class Document(QObject):
     def open(self, path: str) -> None:
         self.reset(load_project(path), path)
 
-    def save(self, path: str) -> None:
-        self.project.save(path)
-        self.path, self.saved_revision = path, self.revision
+    def mark_saved(self) -> None:
+        self.saved_revision = self.revision
+        self.saved.emit()
+
+    def save(self, path: str, project: Project | None = None) -> None:
+        """Write the project (or the given variant of it, e.g. without its station) and mark it saved."""
+        (project or self.project).save(path)
+        self.path = path
+        self.mark_saved()
         self.changed.emit()

@@ -19,7 +19,7 @@ from scipy.optimize import differential_evolution
 
 from bowsim.advisor.placement import violation
 from bowsim.antenna import templates
-from bowsim.core_em.engine import Cancelled, EngineError, Nec2ppEngine
+from bowsim.core_em.engine import Cancelled, EngineError, make_engine
 from bowsim.core_em.simulate import Scenario, average_gain, evaluate
 from bowsim.schema.catalogues import BANDS
 from bowsim.schema.models import Antenna, Coax, Project
@@ -197,7 +197,7 @@ def centre(band: int) -> float:
 
 
 def _assess_band(band: int, project: Project, preset: str, executable: str) -> BandScore:
-    scenario = evaluate(project, centre(band), Nec2ppEngine(executable), preset)
+    scenario = evaluate(project, centre(band), make_engine(executable), preset)
     return band_score(project, band, centre(band), scenario)
 
 
@@ -232,7 +232,7 @@ def search(project: Project, workers: int | None = None, executable: str | None 
                          "in the Station workspace")
     if not project.advisor_config.target_bands_m:
         raise ValueError("choose at least one band")
-    executable = Nec2ppEngine(executable).executable
+    executable = make_engine(executable).executable
     cfg = project.advisor_config
     size, generations = EFFORT[cfg.effort]
     chosen = families(project)
@@ -320,7 +320,7 @@ def _verify(project: Project, family: str, x, executable: str, mapper) -> Candid
     trial = with_antenna(project, antenna, coax)
     try:
         bands = assess(trial, CHECK_PRESET, executable, mapper)
-        gain = average_gain(trial, bands[0].f_mhz, Nec2ppEngine(executable), CHECK_PRESET)
+        gain = average_gain(trial, bands[0].f_mhz, make_engine(executable), CHECK_PRESET)
     except (ValueError, EngineError) as error:
         return f"the best design fails the detailed check: {str(error).splitlines()[-1].strip()}"
     if not 0.8 <= gain <= 1.2:

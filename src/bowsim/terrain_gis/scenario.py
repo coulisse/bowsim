@@ -7,11 +7,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from bowsim.schema.catalogues import PRESETS
-from bowsim.schema.models import Building, Project
+from bowsim.schema.models import Building, Earthwork, Project
 from bowsim.terrain_gis import dem as dem_module
-from bowsim.terrain_gis import farfield
+from bowsim.terrain_gis import earthworks, farfield
 
 C0 = 299_792_458.0
+EDIT_STEP_M = 10.0  # profile spacing when terrain edits are present: they can be a few metres wide
 
 
 @dataclass
@@ -21,12 +22,17 @@ class Terrain:
     radius_m: float
     azimuth_step_deg: float
     tolerance_m: float
+    edits: list[Earthwork] | None = None
 
     def profile(self, azimuth: float) -> tuple[np.ndarray, np.ndarray]:
-        if self.dem:
+        if self.dem and not self.edits:
             d, h = self.dem.profile(azimuth, self.radius_m)
         else:
-            d, h = np.array([-self.radius_m, self.radius_m]), np.zeros(2)
+            d, h = self.dem.profile(azimuth, self.radius_m, EDIT_STEP_M) if self.dem else (
+                np.arange(-self.radius_m, self.radius_m + EDIT_STEP_M / 2, EDIT_STEP_M), None)
+            h = np.zeros(len(d)) if h is None else h
+            a = np.radians(azimuth)
+            h = h + earthworks.height(self.edits or [], d * np.sin(a), d * np.cos(a))
         d, h = farfield.simplify(d, h, self.tolerance_m)
         return add_buildings(d, h, azimuth, self.obstacles)
 
@@ -57,7 +63,8 @@ def prepare(project: Project, preset: str, f_mhz: float, far_ids: set[str], dem=
     """None when the preset or the project asks for flat ground without obstacles."""
     spec = PRESETS[preset]
     path = project.environment.dem_geotiff_path
-    if spec.terrain_azimuth_step_deg is None or not (path or far_ids):
+    edits = project.environment.terrain_edits
+    if spec.terrain_azimuth_step_deg is None or not (path or far_ids or edits):
         return None
     if path and dem is None:
         origin = project.project_meta.origin_wgs84
@@ -67,7 +74,7 @@ def prepare(project: Project, preset: str, f_mhz: float, far_ids: set[str], dem=
     # A surface model already contains the buildings: adding them again would count them twice.
     obstacles = [] if surface_model(path) else [b for b in project.environment.buildings if b.id in far_ids]
     return Terrain(dem, obstacles, spec.terrain_radius_m, spec.terrain_azimuth_step_deg,
-                   max(C0 / (f_mhz * 1e6) / 8, 2.0))
+                   max(C0 / (f_mhz * 1e6) / 8, 2.0), edits)
 
 
 def surface_model(path: str | None) -> bool:

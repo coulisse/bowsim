@@ -35,9 +35,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bowsim import paths
 from bowsim.antenna import mechanics
 from bowsim.core_em.deck import read_deck, write_deck
-from bowsim.core_em.engine import EngineError, Nec2ppEngine
+from bowsim.core_em.engine import PYNEC, EngineError, NecEngine, make_engine
 from bowsim.core_em.export import export_all
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_project
@@ -45,7 +46,7 @@ from bowsim.gui import dialogs, environment
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
-from bowsim.gui.canvas import Canvas
+from bowsim.gui.canvas import COLOURS, Canvas
 from bowsim.gui.document import LAYERS, Document
 from bowsim.gui.forms import ModelForm, ground_picker
 from bowsim.gui.mappicker import PositionPicker
@@ -56,8 +57,9 @@ from bowsim.gui.view3d import View3D
 from bowsim.gui.viewarea import ViewArea
 from bowsim.gui.worker import Simulation
 from bowsim.gui.workspace import ANTENNA_LAYERS, STATION_LAYERS, Workspaces
-from bowsim.schema.footprint import mark_house
-from bowsim.schema.models import AntennaLine, Source, Tap, load_project
+from bowsim.schema.footprint import ensure_roof, mark_house, nearest_on_outline
+from bowsim.schema.models import AntennaLine, Source, Tap
+from bowsim.schema.station import for_saving, load_antenna
 from bowsim.terrain_gis import enu
 from bowsim.terrain_gis.dem import ATTRIBUTION as DEM_CREDIT
 from bowsim.terrain_gis.dem import Dem
@@ -69,10 +71,11 @@ TOOLS = [  # id, menu text, hint
     ("select", "Select / drag", "Click to select, drag handles to reshape, Ctrl adds to the selection"),
     ("measure", "Measure", "Click two points"),
     ("building", "Building", "Click the corners; Enter, double-click or right-click to close and extrude"),
-    ("pv", "PV panel", "Select a building first, click the corners, press Enter"),
-    ("downpipe", "Downpipe", "Select a building first, click its position"),
+    ("pv", "Solar panel (PV)", "Select a building first, click the corners of the photovoltaic panel on its roof, press Enter"),
+    ("downpipe", "Downpipe", "Click on a wall of a building: the downpipe snaps to the nearest wall"),
     ("fence", "Fence / gate", "Click the points, press Enter; select it to set height and material"),
     ("pool", "Pool", "Click the corners, press Enter"),
+    ("earthwork", "Hill or hollow", "Click the centre, then give the height (negative = hollow) and radius; the slope, an island that stays as it was (a raised house) and the exact values are in the properties"),
     ("tree", "Tree", "Click the position"),
     ("pole", "Metal pole", "Click the position"),
     ("overhead_line", "Overhead line", "Click the points, press Enter"),
@@ -93,15 +96,24 @@ TOOLS = [  # id, menu text, hint
     ("radial", "Ground radial", "Click where the radial ends; it starts at the shack end of the cable"),
 ]
 
+TOOL_KIND = {  # the kind of object a tool creates: its colour is the one of the selection
+    "building": "building", "pv": "pv", "downpipe": "downpipe", "fence": "feature", "pool": "feature",
+    "earthwork": "earthwork", "tree": "obstacle", "pole": "obstacle", "overhead_line": "obstacle", "box": "box", "anchor": "anchor",
+    "zone": "zone", "boundary": "boundary", "shack": "shack", "cable": "cable", "choke": "choke",
+    "radial": "radial", "wire": "conductor", "feed": "feed", "coil": "load", "trap": "load", "resistor": "load",
+    "source": "source"}
+
 TOOL_GROUPS = [  # palette and Draw menu: title, tool ids
     ("Select", ["select", "measure"]),
     ("Station place", ["origin", "shack"]),
     ("Buildings", ["building", "pv", "downpipe", "fence", "pool"]),
-    ("Surroundings", ["tree", "pole", "overhead_line", "box"]),
+    ("Surroundings", ["earthwork", "tree", "pole", "overhead_line", "box"]),
     ("Where the antenna may go", ["anchor", "zone", "boundary"]),
     ("Feed line", ["cable", "choke", "radial"]),
     ("Antenna", ["wire", "feed", "coil", "trap", "resistor", "source", "stub"]),
 ]
+
+DOWNPIPE_REACH_M = 4.0  # a click farther than this from every wall is not a downpipe
 
 SETTINGS_NODES = [("meta", "Project"), ("ground", "Ground"), ("station", "Station, ATU and ground system"),
                   ("cable", "Coaxial cable"), ("feed", "Feed, balun/unun and matching line")]
@@ -214,6 +226,7 @@ class MainWindow(Workspaces, QMainWindow):
         for canvas in self.views.values():
             canvas.cursor_moved.connect(self.cursor_label.setText)
         self.doc.changed.connect(self._changed)
+        self.doc.saved.connect(self._title)
         self.doc.selection_changed.connect(self._selection_changed)
         self.doc.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.doc.changed.connect(self.update_environment_status)
@@ -247,7 +260,8 @@ class MainWindow(Workspaces, QMainWindow):
         self._action(file, "New antenna…", self.new, "Ctrl+N")
         open_action = self._action(file, "Open…", self.open, "Ctrl+O")
         save_action = self._action(file, "Save", self.save, "Ctrl+S")
-        antenna_files = [self._action(file, "Save as…", lambda: self.save(True))]
+        antenna_files = [self._action(file, "Save as…", lambda: self.save(True)),
+                         self._action(file, "Save a standalone copy (with the station inside)…", self.save_standalone)]
         file.addSeparator()
         antenna_files.append(self._action(file, "Import .nec antenna…", self.import_nec))
         antenna_files.append(self._action(file, "Export .nec…", self.export_nec))
@@ -300,7 +314,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.antenna_only_actions.append(self.simulate_action)
         self._action(run, "Cancel", self.cancel_simulation)
         run.addSeparator()
-        self._action(run, "NEC-2 solver location…", self.choose_solver)
+        self._action(run, "NEC-2 solver…", self.choose_solver)
 
         # Draw: the same tools as the palette, in groups.
         draw = menu.addMenu("&Draw")
@@ -324,7 +338,7 @@ class MainWindow(Workspaces, QMainWindow):
                 actions.append(action)
             palette_groups.append((title, actions))
         self.tool_actions["select"].setChecked(True)
-        self.palette = ToolPalette(palette_groups)
+        self.palette = ToolPalette(palette_groups, {self.tool_actions[t]: COLOURS[k] for t, k in TOOL_KIND.items()})
         dock = QDockWidget("Tools", self)
         dock.setObjectName("tools")
         dock.setWidget(self.palette)
@@ -572,7 +586,7 @@ class MainWindow(Workspaces, QMainWindow):
         return self.grid_box.value()
 
     def work_height(self) -> float:
-        return 0.0 if self.tool in ("building", "zone", "boundary", "fence", "pool", "tree", "pole", "downpipe", "box", "radial") \
+        return 0.0 if self.tool in ("building", "earthwork", "zone", "boundary", "fence", "pool", "tree", "pole", "downpipe", "box", "radial") \
             else self.height_box.value()
 
     def set_tool(self, tool: str) -> None:
@@ -599,6 +613,11 @@ class MainWindow(Workspaces, QMainWindow):
                 self.set_origin_from_map(float(point[0]), float(point[1]))
             else:
                 self.doc.message.emit("Click on the plan view")
+        elif tool == "earthwork":
+            height = self._ask("Height of the hill (m); negative for a hollow", 3.0)
+            radius = None if height is None else self._ask("Radius (m)", 25.0)
+            if radius:
+                self._edit_and_select(lambda p: scene.add_earthwork(p, xyz, height, abs(radius)))
         elif tool in ("tree", "pole", "anchor"):
             make = scene.add_anchor if tool == "anchor" else None
             self._edit_and_select(lambda p: make(p, xyz) if make else
@@ -608,9 +627,7 @@ class MainWindow(Workspaces, QMainWindow):
         elif tool == "radial":
             self._edit_and_select(lambda p: scene.add_radial(p, xyz))
         elif tool == "downpipe":
-            building = self._selected_building()
-            if building:
-                self.doc.edit(lambda p: scene.model_of(p, building).downpipes_xy.append(xyz[:2]))
+            self._place_downpipe(xyz)
         elif tool in ("feed", "coil", "trap", "resistor", "source", "stub", "choke"):
             self._place_on_wire(canvas, tool, point, pos)
         else:  # multi-click tools
@@ -618,6 +635,22 @@ class MainWindow(Workspaces, QMainWindow):
             canvas.anchors_hit.append(anchor)
             if tool in ("measure", "wire", "box") and len(canvas.points) == 2:
                 self.finish(canvas)
+
+    def _place_downpipe(self, xyz) -> None:
+        """A downpipe stands on a wall: click near one and it snaps to the nearest wall of the nearest building."""
+        selected = next((r for r in self.doc.selection if r[0] == "building"), None)
+        buildings = self.doc.project.environment.buildings
+        found = [(nearest_on_outline(b.footprint_xy, xyz[:2]), b.id) for b in buildings
+                 if selected is None or b.id == selected[1]]
+        if not found:
+            self.doc.message.emit("There is no building: draw one first")
+            return
+        (spot, distance), identifier = min(found, key=lambda f: f[0][1])
+        if distance > DOWNPIPE_REACH_M:
+            self.doc.message.emit(f"Click on a wall: the nearest one is {distance:.1f} m away")
+            return
+        self.doc.edit(lambda p: scene.model_of(p, ("building", identifier)).downpipes_xy.append(spot))
+        self.doc.message.emit(f"Downpipe added on {identifier}")
 
     def _place_on_wire(self, canvas, tool, point, pos) -> None:
         wanted = "cable" if tool == "choke" else "conductor"
@@ -867,13 +900,15 @@ class MainWindow(Workspaces, QMainWindow):
             path, _ = QFileDialog.getOpenFileName(self, "Open project", "", "BowSim projects (*.json)")
         if path:
             try:
-                project = load_project(path)
+                project, problem = load_antenna(path, self.library())
             except (ValueError, OSError) as error:
                 QMessageBox.warning(self, "Open project", str(error))
                 return
             self._clear_results()
             self.doc.reset(project, path)
-            self.sync_station()
+            if problem:
+                self.doc.message.emit(problem)
+                QMessageBox.warning(self, "Station not found", problem)
             self.fit()
 
     def save(self, save_as: bool = False) -> None:
@@ -882,19 +917,42 @@ class MainWindow(Workspaces, QMainWindow):
             return
         path = self.doc.path
         if save_as or not path:
-            path, _ = QFileDialog.getSaveFileName(self, "Save project", "station.json", "BowSim projects (*.json)")
+            folder = paths.antennas_directory(environment.data_directory())
+            folder.mkdir(parents=True, exist_ok=True)
+            name = self.doc.project.project_meta.name.strip().replace("/", "_") or "antenna"
+            path, _ = QFileDialog.getSaveFileName(self, "Save antenna", str(folder / f"{name}.json"),
+                                                  "BowSim projects (*.json)")
         if path:
-            try:
-                self.doc.save(path)
-            except OSError as error:
-                QMessageBox.warning(self, "Save project", str(error))
+            self._write(path, standalone=False)
+
+    def save_standalone(self) -> None:
+        """A copy that carries its station inside, to open on another computer."""
+        folder = paths.antennas_directory(environment.data_directory())
+        folder.mkdir(parents=True, exist_ok=True)
+        name = self.doc.project.project_meta.name.strip().replace("/", "_") or "antenna"
+        path, _ = QFileDialog.getSaveFileName(self, "Save a standalone copy", str(folder / f"{name}_standalone.json"),
+                                              "BowSim projects (*.json)")
+        if path:
+            self._write(path, standalone=True)
+
+    def _write(self, path: str, standalone: bool) -> None:
+        station_id = self.doc.project.project_meta.station_id
+        linked = bool(station_id) and self.library().get(station_id) is not None
+        try:
+            if standalone:
+                self.doc.project.save(path)
+                self.doc.message.emit(f"Standalone copy written to {path}")
+            else:
+                self.doc.save(path, for_saving(self.doc.project) if linked else None)
+        except OSError as error:
+            QMessageBox.warning(self, "Save project", str(error))
 
     def import_nec(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Import .nec", "", "NEC decks (*.nec)")
         if not path:
             return
         try:
-            antenna, _, warnings = read_deck(Path(path).read_text(errors="replace"))
+            antenna, _, warnings = read_deck(Path(path).read_text(encoding="utf-8", errors="replace"))
         except (ValueError, OSError) as error:
             QMessageBox.warning(self, "Import .nec", str(error))
             return
@@ -929,13 +987,27 @@ class MainWindow(Workspaces, QMainWindow):
 
     # --- simulation -------------------------------------------------------
     def choose_solver(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Locate the nec2++ executable")
-        if path:
-            self.settings.setValue("nec2", path)
+        box = QMessageBox(self)
+        box.setWindowTitle("NEC-2 solver")
+        box.setText("BowSim solves with PyNEC, built in. You may use the external nec2++ program instead.")
+        built_in = box.addButton("Use PyNEC", QMessageBox.ButtonRole.AcceptRole)
+        external = box.addButton("Choose nec2++…", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is built_in:
+            self.settings.setValue("nec2", PYNEC)
+        elif box.clickedButton() is external:
+            path, _ = QFileDialog.getOpenFileName(self, "Locate the nec2++ executable")
+            if path:
+                self.settings.setValue("nec2", path)
 
-    def engine(self) -> Nec2ppEngine:
+    def solver(self) -> str | None:
+        """The stored solver setting: a path to nec2++, ``pynec``, or None (environment variable, then PyNEC)."""
         stored = self.settings.value("nec2")
-        return Nec2ppEngine(stored if stored and Path(stored).exists() else None)
+        return stored if stored == PYNEC or (stored and Path(stored).exists()) else None
+
+    def engine(self) -> NecEngine:
+        return make_engine(self.solver())
 
     def simulate_dialog(self) -> None:
         dialog = dialogs.SimulateDialog(self, self.doc.project.project_meta.quality_preset, self.band_limits)
@@ -956,7 +1028,7 @@ class MainWindow(Workspaces, QMainWindow):
         try:
             engine = self.engine()
         except EngineError as error:
-            QMessageBox.warning(self, "Solver", f"{error}\nUse Simulation > NEC-2 solver location.")
+            QMessageBox.warning(self, "Solver", f"{error}\nUse Simulate > NEC-2 solver.")
             return False
         revision = self.doc.revision
         self.worker = Simulation(self.doc.project.model_copy(deep=True), frequencies, preset, engine, convergence)
@@ -1097,8 +1169,7 @@ class MainWindow(Workspaces, QMainWindow):
 
     # --- synchronisation --------------------------------------------------
     def _changed(self) -> None:
-        kind = "station " if self.station else ""
-        self.setWindowTitle(f"BowSim: {kind}{self.doc.project.project_meta.name}{' *' if self.doc.dirty else ''}")
+        self._title()
         self.refresh_workspace()
         existing = {i.ref for i in scene.items(self.doc.project)}
         existing |= {(k, 0) for k, _ in SETTINGS_NODES}
@@ -1109,6 +1180,10 @@ class MainWindow(Workspaces, QMainWindow):
         self.stale.setVisible(bool(self.results) and self.result_revision != self.doc.revision)
         self.check_timer.start()
         QTimer.singleShot(0, self.sync_altitude)
+
+    def _title(self) -> None:
+        kind = "station " if self.station else ""
+        self.setWindowTitle(f"BowSim: {kind}{self.doc.project.project_meta.name}{' *' if self.doc.dirty else ''}")
 
     def _fill_tree(self) -> None:
         self.tree.blockSignals(True)
@@ -1128,7 +1203,7 @@ class MainWindow(Workspaces, QMainWindow):
             if (station and kind in ("cable", "feed")) or (linked and kind == "ground"):
                 continue
             add("Settings", text, (kind, 0))
-        titles = {"building": "Buildings", "zone": "Antenna areas", "boundary": "Antenna areas", "feature": "Balconies, fences, pools", "pv": "Buildings", "downpipe": "Buildings", "obstacle": "Obstacles",
+        titles = {"building": "Buildings", "zone": "Antenna areas", "boundary": "Antenna areas", "earthwork": "Terrain edits", "feature": "Balconies, fences, pools", "pv": "Buildings", "downpipe": "Buildings", "obstacle": "Obstacles",
                   "anchor": "Anchors", "box": "Forbidden volumes", "node": "Antenna nodes",
                   "conductor": "Conductors", "load": "Loads", "source": "Loads", "choke": "Cable",
                   "radial": "Cable", "shack": "Station" if station else "Cable"}
@@ -1162,7 +1237,8 @@ class MainWindow(Workspaces, QMainWindow):
             layout.addWidget(QLabel("Select one object, or a settings entry in the project tree."))
         else:
             ref = self.doc.selection[0]
-            layout.addWidget(QLabel(f"<b>{ref[0].replace('_', ' ').capitalize()}</b>"))
+            chip = f"<span style='color:{COLOURS.get(ref[0], '#888')}'>&#9632;</span> "
+            layout.addWidget(QLabel(f"{chip}<b>{ref[0].replace('_', ' ').capitalize()}</b>"))
             try:
                 model = scene.model_of(self.doc.project, ref)
             except (StopIteration, IndexError, KeyError):
@@ -1192,7 +1268,10 @@ class MainWindow(Workspaces, QMainWindow):
 
     def _commit(self, ref, name: str, value) -> None:
         def mutate(project):
-            setattr(scene.model_of(project, ref), name, value() if callable(value) else value)
+            model = scene.model_of(project, ref)
+            setattr(model, name, value() if callable(value) else value)
+            if ref[0] == "building":
+                ensure_roof(model)  # a pitched roof chosen in the form gets a ridge, so that it is drawn and modelled
 
         new_id = value if name == "id" else None
         if self.doc.edit(mutate) and new_id:

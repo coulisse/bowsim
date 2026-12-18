@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from bowsim.core_em.deck import PatternGrid, write_deck
-from bowsim.core_em.engine import Nec2ppEngine
+from bowsim.core_em.engine import make_engine
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.model import WireModel
 from bowsim.core_em.simulate import simulate_frequency
@@ -36,7 +36,7 @@ def _wire(start, end, segments, source_segment, ground="free", extra=()):
     for a, b, n in extra:
         model.add(a, b, LAM * 1e-5, n, "antenna")
     model.source = (0, source_segment)
-    return Nec2ppEngine().run(write_deck(model, F, ground, PatternGrid(5)))
+    return make_engine().run(write_deck(model, F, ground, PatternGrid(5)))
 
 
 def _dipole(length, **kwargs):
@@ -87,9 +87,9 @@ def test_ideal_choke_cancels_common_mode():
         ),
         rf_station=RfStation(coax=Coax(path_xyz=[(0, 0, 1), (0, 0, 14)], shield_ground_at_shack=False)),
     )
-    bare = simulate_frequency(project, F, "draft", Nec2ppEngine(), convergence=False).full
+    bare = simulate_frequency(project, F, "draft", make_engine(), convergence=False).full
     project.rf_station.coax.chokes = [Choke(position_from_feed_m=0.0, z_cm_ohm=(1e7, 0))]
-    choked = simulate_frequency(project, F, "draft", Nec2ppEngine(), convergence=False).full
+    choked = simulate_frequency(project, F, "draft", make_engine(), convergence=False).full
     assert bare.max_common_mode_a > 0.05  # there is something to cancel
     assert choked.max_common_mode_a < 0.05 * bare.max_common_mode_a
 
@@ -97,14 +97,14 @@ def test_ideal_choke_cancels_common_mode():
 def test_budget_and_empty_scenario(project):
     project.environment.buildings = []
     project.environment.obstacles = []
-    result = simulate_frequency(project, F, "draft", Nec2ppEngine())
+    result = simulate_frequency(project, F, "draft", make_engine())
     assert sum(result.full.budget_w.values()) == pytest.approx(100, rel=0.01)
     assert not any("power budget" in w for w in result.full.warnings)
     assert np.all(result.difference[:, 2:] == 0)
 
 
 def test_exported_deck_reruns_identically(project):
-    engine = Nec2ppEngine()
+    engine = make_engine()
     result = simulate_frequency(project, F, "draft", engine, convergence=False).full
     assert engine.run(result.deck).impedance == replace(result).z_antenna
 
@@ -119,7 +119,7 @@ def _dipole_project(**extra) -> Project:
 
 
 def _z(project):
-    return Nec2ppEngine().run(write_deck(mesh(project, F, "balanced"), F, "free")).impedance
+    return make_engine().run(write_deck(mesh(project, F, "balanced"), F, "free")).impedance
 
 
 def test_quarter_wave_stubs_across_the_feed():
@@ -135,7 +135,7 @@ def test_phasing_a_second_source_steers_the_pattern():
     ratios = []
     for phase in (90, -90):
         project = _dipole_project(sources=[Source(at=Tap(conductor_id="r", position_norm=0.5), phase_deg=phase)])
-        pattern = Nec2ppEngine().run(write_deck(mesh(project, F, "balanced"), F, "free")).pattern
+        pattern = make_engine().run(write_deck(mesh(project, F, "balanced"), F, "free")).pattern
         horizon = pattern[np.isclose(pattern[:, 0], 90)]
         front, back = (horizon[np.isclose(horizon[:, 1], a), 4][0] for a in (0, 180))
         ratios.append(front - back)

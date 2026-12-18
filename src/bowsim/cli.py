@@ -9,13 +9,15 @@ import sys
 import time
 from pathlib import Path
 
+from bowsim import paths
 from bowsim.antenna import templates
 from bowsim.core_em.deck import read_deck, write_deck
-from bowsim.core_em.engine import EngineError, Nec2ppEngine
+from bowsim.core_em.engine import EngineError, make_engine
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_project
 from bowsim.schema.catalogues import BANDS, band_frequencies
-from bowsim.schema.models import Project, ProjectMeta, load_project
+from bowsim.schema.models import Project, ProjectMeta
+from bowsim.schema.station import Library, load_antenna
 
 
 def _frequencies(args, preset: str) -> list[float]:
@@ -76,14 +78,16 @@ def _run(args) -> int:
         print(f"wrote {args.out}")
         return 0
     if args.command == "import-nec":
-        antenna, f_mhz, warnings = read_deck(args.source.read_text(errors="replace"))
+        antenna, f_mhz, warnings = read_deck(args.source.read_text(encoding="utf-8", errors="replace"))
         Project(project_meta=ProjectMeta(name=args.source.stem), antenna=antenna).save(args.out)
         for w in warnings:
             print(f"warning: {w}")
         print(f"wrote {args.out}" + (f" (file frequency {f_mhz:g} MHz)" if f_mhz else ""))
         return 0
 
-    project = load_project(args.project)
+    project, problem = load_antenna(args.project, Library(paths.stations_directory()))
+    if problem:
+        print(f"warning: {problem}", file=sys.stderr)
     preset = args.preset or project.project_meta.quality_preset
     frequencies = _frequencies(args, preset)
 
@@ -109,7 +113,7 @@ def _run(args) -> int:
     from bowsim.core_em import simulate as sim
 
     if args.command == "benchmark":
-        engine = Nec2ppEngine()
+        engine = make_engine()
         f = frequencies[0]
         sim.evaluate(project, f, engine, "draft")  # warm up the Numba cache
         start = time.perf_counter()

@@ -40,13 +40,14 @@ class Search(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, project: Project, workers: int | None = None) -> None:
+    def __init__(self, project: Project, workers: int | None = None, solver: str | None = None) -> None:
         super().__init__()
-        self.project, self.workers, self.cancel = project, workers, threading.Event()
+        self.project, self.workers, self.solver = project, workers, solver
+        self.cancel = threading.Event()
 
     def run(self) -> None:
         try:
-            outcome = search(self.project, self.workers, progress=self.progress.emit, cancel=self.cancel)
+            outcome = search(self.project, self.workers, self.solver, progress=self.progress.emit, cancel=self.cancel)
         except Cancelled:
             self.failed.emit("Search cancelled")
         except Exception as error:  # every failure must reach the user, not die with the thread
@@ -193,7 +194,7 @@ class AdvisorDialog(QDialog):
         self.load_button.setEnabled(False)
         self.save_button.setEnabled(False)
         self.project = self.doc.project.model_copy(deep=True)
-        self.thread = Search(self.project, workers)
+        self.thread = Search(self.project, workers, self.window_.solver())
         self.thread.progress.connect(self._progress)
         self.thread.succeeded.connect(self.show_outcome)
         self.thread.failed.connect(self.status.setText)

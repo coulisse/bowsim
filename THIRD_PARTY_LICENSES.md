@@ -1,6 +1,6 @@
 # Third-party licences
 
-Checked against the installed package metadata of `uv.lock`. None conflicts with releasing BowSim under MIT.
+Checked against the installed package metadata of `uv.lock`. BowSim is released under the GPL-3.0-or-later (it uses PyNEC, which is GPL); none of the licences below conflicts with that.
 
 ## Python packages (installed by uv, not redistributed in this repository)
 
@@ -37,18 +37,29 @@ Checked against the installed package metadata of `uv.lock`. None conflicts with
 | affine, click | 3.0.1, 8.5.1 | BSD-3-Clause |
 | cyclopts | 5.7.6 | Apache-2.0 |
 | attrs, docstring-parser, markdown-it-py, mdurl, rich, rich-rst | 26.1.0, 0.18.0, 4.4.0, 0.1.2, 15.0.0, 2.2.0 | MIT |
+| platformdirs | 4.15.1 | MIT |
+| PyNEC (wrapper of nec2++, solver engine) | 2.4.1 | GPL; see below |
 | pytest-qt (development only) | 4.5.0 | MIT |
 | pytest, pluggy, iniconfig (development only) | 9.2.0, 1.7.0, 2.3.1 | MIT |
 | pygments (development only) | 2.21.0 | BSD-2-Clause |
 
 **Qt / PySide6 (LGPL-3.0).** BowSim imports it as a separately installed library, which is compatible
-with releasing BowSim under MIT. Any future package that bundles Qt (milestone M5) must ship the LGPL
+with releasing BowSim under the GPL. Any future package that bundles Qt (milestone M5) must ship the LGPL
 text and let users replace the Qt libraries.
 
-## External program
+## NEC-2 solver
 
-**nec2++** (GPL-2.0-or-later) is installed by the user and run as a separate process through files.
-BowSim does not contain, bundle, link or import any of it.
+**PyNEC** (Python wrapper of nec2++) is the default solver, installed by uv as a dependency and run in a
+worker process. nec2++ itself is GPL-2.0-or-later. The PyNEC repository carries the GPL-2.0 text as its licence
+file without a per-file "or later" notice, so its wrapper code may be GPL-2.0-only, which cannot be combined with
+a GPL-3.0 program in one distribution. BowSim does not copy or bundle PyNEC (users install it from PyPI), but
+**check this again, or ask its maintainer, before distributing a package that contains both**.
+
+**nec2++** can still be used as an external program (installed by the user, run through files).
+
+BowSim re-implements, with attribution, the structure-loss bookkeeping of nec2++ (`compute_structure_power_loss`
+and the wire impedance `zint` after Burke and Poggio, NEC-2 documentation) in `core_em/pynec_engine.py`, because
+PyNEC does not expose it; the tests compare it with the external program.
 
 ## Data included in the source code
 

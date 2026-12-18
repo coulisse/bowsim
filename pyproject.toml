@@ -3,7 +3,7 @@ name = "bowsim"
 version = "0.1.0"
 description = "HF antenna simulator and optimiser (NEC-2 front end) for Linux"
 readme = "README.md"
-license = "MIT"
+license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.16"
 dependencies = [
@@ -19,6 +19,8 @@ dependencies = [
     "pyproj>=3.8.0",
     "rasterio>=1.5.2",
     "requests>=2.34.2",
+    "pynec>=2.4.1",
+    "platformdirs>=4.15.1",
 ]
 
 [project.scripts]
@@ -40,7 +42,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["nec: needs an external NEC-2 executable"]
+markers = ["nec: needs a NEC-2 solver (PyNEC or nec2++)"]
 
 [tool.ruff]
 line-length = 120

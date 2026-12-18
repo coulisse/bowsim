@@ -87,7 +87,7 @@ Binding rules:
 * **Python:** 3.12 minimum. Use 3.15 only if all dependencies install and pass the tests; otherwise pin the newest compatible version and document why. Environment managed with **uv**, lockfile committed.
 * **Data:** static typing, **Pydantic v2**.
 * **Computation:** **NumPy** + **Numba**. Heavy geometric loops (meshing, segment distances, ray casting, diffraction) use `@njit` and `prange` on contiguous arrays. Use `parallel=True` only in the main process, or limit threads in workers, to avoid core oversubscription. Use `fastmath=True` only where a test shows that it does not change the results.
-* **MoM engine:** NEC-2 (**nec2++**) invoked as an **external executable** through `.nec` files, behind a replaceable `NecEngine` interface. BowSim neither imports nor redistributes GPL code (see section 6). Output parsing is covered by tests.
+* **MoM engine:** NEC-2 through **PyNEC** (the nec2++ library, run in a worker process) by default, or the **nec2++ external executable**, both fed the same `.nec` deck behind a replaceable `NecEngine` interface. Output parsing and the agreement of the two engines are covered by tests. (Changed from the original specification, which allowed only the external executable, when the licence moved to GPL-3.0.)
 * **RF chain:** **scikit-rf** (ABCD / S-parameters), cable matched loss k1·√f + k2·f.
 * **GIS:** pyproj (WGS84 ↔ local ENU), rasterio, requests, shapely.
 * **GUI and 3D:** PySide6, PyVista / pyvistaqt, trimesh, pyqtgraph or matplotlib.
@@ -261,8 +261,8 @@ bowsim/
 ## 6. License and README
 
 ### License
-* BowSim code is released under the **MIT License** (`LICENSE` file, "Copyright (c) 2026 Corrado").
-* nec2++ is GPL: it is an external program that the user installs from their own system. Do not copy its sources, do not bundle it in packages, do not import it as a library.
+* BowSim code is released under the **GNU General Public License v3.0 or later** (`LICENSE` file). It was MIT until the engine moved to PyNEC, which is GPL.
+* nec2++ and PyNEC are GPL, so BowSim is GPL too; check that every dependency is compatible with the GPL-3.0 and list them in `THIRD_PARTY_LICENSES.md`. Do not copy nec2++ sources into the repository.
 * Check the license of every dependency and every included data set, list them in `THIRD_PARTY_LICENSES.md` and report conflicts.
 * Honour OpenStreetMap (ODbL) and DEM attribution requirements, including in the GUI.
 * Do not put real station coordinates, buildings or data in the repository.
@@ -277,7 +277,7 @@ Written in English only. It must contain:
 5. validation table: only tests actually run, with reference, expected value, obtained value, tolerance;
 6. model limitations (NEC-2, radials, dielectrics, terrain);
 7. disclaimer: simulations do not replace measurements or electrical, mechanical, lightning and RF exposure safety checks, and do not guarantee regulatory compliance;
-8. MIT license, third-party licenses, attributions, how to contribute.
+8. GPL-3.0 license, third-party licenses, attributions, how to contribute.
 
 Include screenshots only if produced by the real program.
 

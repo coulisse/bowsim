@@ -1,8 +1,10 @@
 """A station: the house and surroundings, described once and shared by many antenna projects.
 
-A project keeps its own copy of the station it uses (``environment``, ``constraints`` and part of
-``rf_station``), so the file stays usable on another computer. ``station_id`` links it to the
-library entry, whose content replaces that copy when the project is opened.
+An antenna file names its station (``station_id``) and does not contain it: the station is a separate file in
+the stations folder, drawn once and used by as many antennas as you like. When the antenna is opened the station
+content is put into the project. Older antenna files, and the "standalone copy" export, do carry a copy of the
+station (``environment``, ``constraints`` and part of ``rf_station``) so that they open on another computer;
+the library entry replaces that copy whenever it exists.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ def shift(project: Project, dx: float, dy: float) -> None:
         b.roof.pv_polygons_3d = [[move(v) for v in poly] for poly in b.roof.pv_polygons_3d]
     for f in project.environment.features:
         f.points_xy = [move(v) for v in f.points_xy]
+    for e in project.environment.terrain_edits:
+        e.centre_xy = move(e.centre_xy)
     for o in project.environment.obstacles:
         o.base_xyz = move(o.base_xyz) if o.base_xyz else None
         o.path_xyz = [move(v) for v in o.path_xyz]
@@ -138,3 +142,31 @@ class Library:
 
     def delete(self, station_id: str) -> None:
         self._path(station_id).unlink(missing_ok=True)
+
+
+def for_saving(project: Project) -> Project:
+    """The antenna file of a project linked to a station: the station itself is not written.
+
+    The file keeps the link (id and name), the antenna, the cable and the anchor points the antenna is tied to;
+    the buildings, terrain, areas and the rest come from the station file when the antenna is opened.
+    """
+    out = project.model_copy(deep=True)
+    out.environment = Environment()
+    out.constraints = Constraints(anchors=out.constraints.anchors)
+    out.project_meta.origin_wgs84 = None
+    return out
+
+
+def load_antenna(path: str | Path, library: Library) -> tuple[Project, str | None]:
+    """Load an antenna file and put its station in it; the second value is a problem to report, if any."""
+    from bowsim.schema.models import load_project
+
+    project = load_project(path)
+    station_id = project.project_meta.station_id
+    if not station_id:
+        return project, None
+    station = library.get(station_id)
+    if station is None:
+        return project, (f"station '{project.project_meta.station_name or station_id}' is not in {library.directory}: "
+                         "the surroundings stored in the file (if any) are used")
+    return station.apply(project), None

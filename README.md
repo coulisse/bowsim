@@ -11,7 +11,7 @@ HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solve
 | Milestone | State |
 | :-- | :-- |
 | M0: repository, licences | Complete |
-| M1: engine and CLI | Complete: all tests pass with nec2++ 2.3.5 |
+| M1: engine and CLI | Complete: all tests pass with PyNEC 2.4.1 and with nec2++ 2.3.5 |
 | M2: graphical application | Implemented; automated tests pass; **manual testing still to be done** |
 | M3: terrain and buildings | Implemented; automated tests pass; **manual testing still to be done**; not compared with measurements |
 | M4: Antenna Advisor | Implemented; automated tests pass; **manual testing still to be done** |
@@ -62,6 +62,11 @@ Terrain and surroundings (M3):
   it adds the relief section along the chosen azimuth, the skyline seen from the antenna all round, and the
   sector hidden by hills on the elevation cut. The `Terrain` view shows the relief around the station as the
   simulation sees it.
+- Terrain edits: `Hill or hollow` adds a smooth hill (or a hollow, with a negative height) to the elevation data or
+  to flat ground; an "island" radius keeps the ground around your house as it was (a house raised above, or sunk
+  into, its surroundings). They appear in the 3D ground and in the relief views and **they change the far field
+  only**: the NEC currents assume flat ground under the antenna, and the results say so. The draft preset
+  ignores them (flat ground).
 - Station altitude above sea level: taken from the elevation data (OpenStreetMap does not hold ground
   elevation) and editable in `Station > Altitude above sea level…`. It labels the relief views and the status
   bar; it does not change the simulation, which measures heights above the local ground.
@@ -79,10 +84,16 @@ Planned or missing:
 
 ## Requirements and installation
 
-- Linux, [uv](https://docs.astral.sh/uv/), Python 3.15 (pinned; 3.12 also passes the tests).
-- nec2++ from <https://github.com/tmolteno/necpp>, installed by you. Follow its `INSTALL.md`.
-  Put `nec2++` on the `PATH`, or set `BOWSIM_NEC2` to its full path. If you install it under your home
+- Linux or Windows, [uv](https://docs.astral.sh/uv/), Python 3.12 (pinned in `.python-version`; uv downloads it if missing; the tests also passed with 3.15).
+- The NEC-2 solver is **PyNEC**, installed by `uv sync`: no external program is needed, on Linux and Windows.
+  To use the external **nec2++** program instead (<https://github.com/tmolteno/necpp>, installed by you), set
+  `BOWSIM_NEC2` to its full path or choose it in `Simulate > NEC-2 solver…`. If you install it under your home
   directory, BowSim adds the sibling `lib` directory to the loader path by itself.
+
+**Windows:** `run.bat` starts the program (`uv sync` first). Everything BowSim needs, solver included, comes from
+PyPI as binary wheels for Windows (PyNEC 2.4.1 has one for 64-bit Windows). **This has not been tried on Windows
+by the author**: the code avoids Linux-only paths and commands, the data folder is chosen with `platformdirs`
+(`%LOCALAPPDATA%\\bowsim`), but please report what breaks.
 
 ```sh
 uv sync
@@ -91,8 +102,7 @@ uv run bowsim-gui examples/efhw_station.json
 ```
 
 In the GUI: draw or edit the scene, press F5 to choose bands or frequencies and simulate. The station
-position is under `Station > Position on the map…`. `Simulate > NEC-2 solver location` selects
-`nec2++` if it is not on the `PATH`.
+position is under `Station > Position on the map…`. `Simulate > NEC-2 solver…` switches between PyNEC and an external `nec2++`.
 
 ## The window
 
@@ -100,7 +110,10 @@ position is under `Station > Position on the map…`. `Simulate > NEC-2 solver l
   there are results, `Pattern`, `Terrain`, `SWR`, `R/X`, `Losses`, `Currents`, `Summary`, `Assumptions` and
   `Checks` (Ctrl+1 to Ctrl+9 also work). `Two views` (Ctrl+\) shows a second view next to the first, for
   example the plan and the pattern; a view that is already shown in the other pane swaps places.
-- **Tools** on the left, in titled groups. Only the tools of the current workspace are shown.
+- **3D view**: the left button turns the view, the right one moves it, the wheel zooms (`Left button turns` swaps
+  the two). Roofs are drawn for gable and shed types on any footprint (the simulation models only metal gable roofs
+  on four-corner footprints). A selected object takes the colour of its tool button.
+- **Tools** on the left, in titled groups; `Downpipe` snaps to the nearest wall. Only the tools of the current workspace are shown.
 - **Properties**, and **Project** with **Layers** as a tab, on the right. All panels can be closed and
   reopened from `View > Panels`.
 - **One toolbar**: the switch between the Station and the Antenna workspace, open/save, undo/redo,
@@ -115,7 +128,15 @@ position is under `Station > Position on the map…`. `Simulate > NEC-2 solver l
 ![Station workspace](docs/screenshots/station.png)
 ![Choosing the position](docs/screenshots/position.png)
 
-A **station** is your house and surroundings, described once. An **antenna** project uses a station.
+A **station** is your house and surroundings, described once, in its own file. An **antenna** file only names the
+station it uses, so you draw the station once and any number of antennas can be linked to it.
+
+- Stations: `~/.local/share/bowsim/stations/` (Linux), `%LOCALAPPDATA%\\bowsim\\stations` (Windows).
+- Antennas: `~/.local/share/bowsim/antennas/` is the folder `Save as…` proposes. A linked antenna file holds the
+  antenna, the cable and the anchor points it is tied to, and the link; the station is read from its own file when
+  the antenna is opened. If the station file is missing you are told so and nothing is invented.
+- `File > Save a standalone copy (with the station inside)…` writes a file that opens on another computer
+  (older antenna files are like that too).
 
 1. `Station > My stations…` > `New…`: the Station workspace opens.
 2. `Station > Position on the map…`: search an address (or type a locator or coordinates), drag and zoom the map, click
@@ -123,10 +144,8 @@ A **station** is your house and surroundings, described once. An **antenna** pro
 3. Draw or correct your house, trees, poles, anchor points and the shack. `Save station`.
 4. `New` > choose the station > `New antenna here`. The station is shown but cannot be moved by mistake.
 
-Stations are saved in `~/.local/share/bowsim/stations`. Each antenna file keeps a copy of its station, so it
-opens on another computer too; if your saved station has changed since, the newer one is used and you are
-told to simulate again. An older project file can become a station with
-`Station > Create station from this antenna file…`.
+Antennas opened after the station was edited use the newer station; simulate again. An older project file can
+become a station with `Station > Create station from this antenna file…`.
 
 When you go back to the Antenna workspace with a file that has its own surroundings, you are asked whether it
 should use the station you were working on.
@@ -214,8 +233,8 @@ are not checked. A support is assumed to be a mast anywhere in an area.
 ```sh
 uv run bowsim validate examples/efhw_station.json --freq 14.1
 uv run bowsim export-nec examples/efhw_station.json --freq 14.1 --out model.nec
-uv run bowsim simulate examples/efhw_station.json --band 20 --out results   # needs nec2++
-uv run bowsim benchmark examples/efhw_station.json --freq 14.1              # needs nec2++
+uv run bowsim simulate examples/efhw_station.json --band 20 --out results   
+uv run bowsim benchmark examples/efhw_station.json --freq 14.1
 uv run bowsim template dipole --out dipole.json --set length_m=10
 uv run bowsim import-nec model.nec --out imported.json
 ```
@@ -224,7 +243,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run with nec2++ 2.3.5 (commit 507341f): 172 tests passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 185 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); with nec2++ 2.3.5 (commit 507341f) also installed: 188 passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |
@@ -303,6 +322,6 @@ checks, and do not guarantee regulatory compliance.
 
 ## Licence and contributing
 
-MIT, see `LICENSE`. Third-party licences and data attributions: `THIRD_PARTY_LICENSES.md`.
+GPL-3.0-or-later, see `LICENSE` (BowSim uses PyNEC, which is GPL). Third-party licences and data attributions: `THIRD_PARTY_LICENSES.md`.
 To contribute, open an issue or pull request with tests, in English, citing the source of any
 physical model.

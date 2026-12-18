@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
+from bowsim import paths
 from bowsim.gui import environment
 from bowsim.gui.document import new_project
 from bowsim.gui.stations import StationList
 from bowsim.schema.models import Project
 from bowsim.schema.station import Library, Station
 
-STATION_TOOLS = {"origin", "zone", "boundary", "building", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
+STATION_TOOLS = {"earthwork", "origin", "zone", "boundary", "building", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
 ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "resistor", "source", "stub", "choke", "radial"}
 STATION_LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "station")
 ANTENNA_LAYERS = ("antenna", "cable")
@@ -34,7 +35,7 @@ class Workspaces:
     _antenna_state: tuple | None = None
 
     def library(self) -> Library:
-        return Library(environment.data_directory() / "stations")
+        return Library(paths.stations_directory(environment.data_directory()))
 
     def linked(self) -> bool:
         return self.station is None and self.doc.project.project_meta.station_id is not None
@@ -99,7 +100,7 @@ class Workspaces:
             return
         self.station = Station.from_project(self.doc.project, self.station.name, self.station.id)
         self.library().save(self.station)
-        self.doc.saved_revision = self.doc.revision
+        self.doc.mark_saved()
         self.doc.message.emit(f"Station '{self.station.name}' saved")
 
     def leave_station(self) -> bool:

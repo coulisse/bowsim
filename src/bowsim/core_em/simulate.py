@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field, replace
 import numpy as np
 
 from bowsim.core_em.deck import PatternGrid, write_deck
-from bowsim.core_em.engine import Nec2ppEngine, NecEngine
+from bowsim.core_em.engine import NecEngine, make_engine
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.model import WireModel
 from bowsim.core_em.parser import NecResult
@@ -98,8 +98,9 @@ def apply_terrain(project: Project, f_mhz: float, preset: str, scenario: Scenari
                 entry["reason"] += "; its height is already part of the GLO-30 surface profile"
     terrain = terrain_scenario.prepare(project, preset, f_mhz, far)
     if terrain is None:
-        if project.environment.dem_geotiff_path:
-            scenario.warnings.append("the draft preset uses flat ground: the elevation data was not used")
+        if project.environment.dem_geotiff_path or project.environment.terrain_edits:
+            scenario.warnings.append("the draft preset uses flat ground: the elevation data and terrain edits "
+                                     "were not used")
         return
     azimuths = np.arange(0.0, 360.0, terrain.azimuth_step_deg)
     elevations = np.unique(scenario.pattern[:, 1])
@@ -118,6 +119,10 @@ def apply_terrain(project: Project, f_mhz: float, preset: str, scenario: Scenari
         (f"terrain: 2.5-D profiles every {terrain.azimuth_step_deg:g} deg out to {terrain.radius_m / 1000:g} km, "
         "one reflection and one diffraction per ray, no Earth curvature"),
         "NEC currents and the power budget assume flat ground around the antenna"]
+    if project.environment.terrain_edits:
+        scenario.assumptions.append(
+            f"{len(project.environment.terrain_edits)} terrain edit(s) added to the elevation profiles; they change "
+            "the far field only, not the NEC currents (flat ground under the antenna)")
     if terrain_scenario.surface_model(project.environment.dem_geotiff_path):
         scenario.warnings.append("GLO-30 is a surface model (includes roofs and trees) with 30 m spacing; "
                                  "the first 60 m around the station are taken as flat")
@@ -284,14 +289,14 @@ def average_gain(project: Project, f_mhz: float, engine: NecEngine, preset: str,
 
 def _job(args: tuple) -> FrequencyResult:
     project, f, preset, design, executable, convergence = args
-    return simulate_frequency(project, f, preset, Nec2ppEngine(executable), design, convergence)
+    return simulate_frequency(project, f, preset, make_engine(executable), design, convergence)
 
 
 def simulate(project: Project, frequencies: list[float], preset: str | None = None, workers: int = 1,
              convergence: bool = True, progress=None) -> list[FrequencyResult]:
     """Run all frequencies; each NEC evaluation is its own process."""
     preset = preset or project.project_meta.quality_preset
-    engine = Nec2ppEngine()
+    engine = make_engine()
     jobs = [(project, f, preset, f, engine.executable, convergence) for f in frequencies]
     results = []
     if workers > 1 and len(jobs) > 1:

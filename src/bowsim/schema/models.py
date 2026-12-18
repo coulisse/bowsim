@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bowsim.schema.locator import to_latlon
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.4"
 
 XYZ = tuple[float, float, float]
 XY = tuple[float, float]
@@ -118,12 +118,35 @@ class Feature(Model):
         return self
 
 
+class Earthwork(Model):
+    """A smooth change of the ground height relative to the elevation data, around a centre.
+
+    The height is ``height_m`` between the island of radius ``inner_m`` (which stays as it was) and the outer
+    radius ``radius_m``, with a smooth (3t^2 - 2t^3) slope of width ``edge_m`` on both sides. A hill or a hollow
+    has no island; a house raised above its surroundings is a hollow with an island around the house.
+    """
+
+    id: str
+    centre_xy: XY
+    height_m: float = Field(description="positive: hill; negative: hollow")
+    radius_m: float = Field(gt=0)
+    inner_m: float = Field(0.0, ge=0)
+    edge_m: float = Field(5.0, gt=0)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.inner_m >= self.radius_m:
+            raise ValueError("inner_m must be smaller than radius_m")
+        return self
+
+
 class Environment(Model):
     ground_type: Ground = Ground()
     dem_geotiff_path: str | None = None
     buildings: list[Building] = []
     obstacles: list[Obstacle] = []
     features: list[Feature] = []
+    terrain_edits: list[Earthwork] = []
 
 
 class Anchor(Model):
@@ -382,7 +405,13 @@ def _from_1_2(data: dict) -> dict:
     return data
 
 
-MIGRATIONS = {"0.9": _from_0_9, "1.0": _from_1_0, "1.1": _from_1_1, "1.2": _from_1_2}
+def _from_1_3(data: dict) -> dict:
+    """1.4 adds terrain edits (hills and hollows)."""
+    data["schema_version"] = "1.4"
+    return data
+
+
+MIGRATIONS = {"0.9": _from_0_9, "1.0": _from_1_0, "1.1": _from_1_1, "1.2": _from_1_2, "1.3": _from_1_3}
 
 
 def migrate(data: dict) -> dict:

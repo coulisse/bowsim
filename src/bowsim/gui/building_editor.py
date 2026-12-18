@@ -27,7 +27,6 @@ from bowsim.schema.models import Building
 GRAB_PIXELS = 14
 STEP_M = 0.1  # dragged positions and heights are rounded to this
 MIN_HEIGHT_M = 1.0
-PITCH_M = 2.0  # ridge above the eaves when a roof is first made pitched
 HINT = ("Drag: yellow = corner · white = whole wall · green = wall height · red = ridge · blue = move the building.  "
         "Elsewhere: drag moves the view, right drag rotates, wheel zooms, double click edits another building.")
 HANDLE_COLOURS = {"corner": "#ffd600", "side": "#ffffff", "eave": "#00c853", "ridge": "#ff1744", "move": "#2979ff"}
@@ -253,8 +252,7 @@ class BuildingEditor(QDialog):
         except ValueError as error:
             self.status.setText(f"Change rejected: {error}")
             return
-        if out.roof.type != "flat" and (out.roof.ridge_height_m or 0) <= out.eave_height_m:
-            out.roof.ridge_height_m = out.eave_height_m + PITCH_M
+        fp.ensure_roof(out)
         self.commit(out)
 
     def _change_outline(self, make) -> None:

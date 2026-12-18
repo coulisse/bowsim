@@ -10,7 +10,7 @@ if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
 
 from PySide6.QtWidgets import QMessageBox
 
-from bowsim.core_em.engine import Nec2ppEngine
+from bowsim.core_em.engine import make_engine
 from bowsim.core_em.simulate import simulate_frequency
 from bowsim.gui import environment
 from bowsim.gui.document import Document
@@ -130,7 +130,7 @@ def test_pattern_and_terrain_views_show_the_relief(qtbot, project, tmp_path, mon
     window = MainWindow(Document(hill))
     window.show()
     qtbot.waitExposed(window)
-    result = simulate_frequency(hill, 14.1, "balanced", Nec2ppEngine(), convergence=False)
+    result = simulate_frequency(hill, 14.1, "balanced", make_engine(), convergence=False)
     window._finished([result], window.doc.revision)
     assert window.area.shown() == ["plan", "pattern"]  # the first results appear next to the antenna
     assert "Terrain: INCLUDED" in window.patterns.info.text()
@@ -141,8 +141,32 @@ def test_pattern_and_terrain_views_show_the_relief(qtbot, project, tmp_path, mon
     assert len(window.charts["terrain"].figure.axes) >= 3  # relief map, colour bar, section
     east = dict(window.charts["terrain"].rows[1:])
     assert max(east.values()) == pytest.approx(450.0, abs=1.0)  # 350 m station altitude + a 100 m hill
-    flat = simulate_frequency(hill, 14.1, "draft", Nec2ppEngine(), convergence=False)
+    flat = simulate_frequency(hill, 14.1, "draft", make_engine(), convergence=False)
     window._finished([flat], window.doc.revision)
     assert "NOT included" in window.patterns.info.text() and len(window.patterns.figure.axes) == 2
     window.doc.saved_revision = window.doc.revision
     window.close()
+
+
+def test_3d_view_turns_with_the_left_button(window, qtbot):
+    from PySide6.QtCore import QPoint, Qt
+
+    window.area.show_view("3d")
+    view = window.view3d
+    assert view.turn.isChecked() and "Left drag: turn" in view.plotter.toolTip()
+    view.set_view("iso")
+    window.show()
+    qtbot.wait(100)
+    before = np.array(view.plotter.camera.position)
+    widget = view.plotter.interactor
+    centre = QPoint(widget.width() // 2, widget.height() // 2)
+    qtbot.mousePress(widget, Qt.MouseButton.LeftButton, pos=centre)
+    for step in range(1, 6):
+        qtbot.mouseMove(widget, centre + QPoint(30 * step, 0))
+    qtbot.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=centre + QPoint(150, 0))
+    after = np.array(view.plotter.camera.position)
+    focal = np.array(view.plotter.camera.focal_point)
+    assert np.linalg.norm(after - before) > 0.5  # the camera moved round the scene
+    assert np.linalg.norm(after - focal) == pytest.approx(np.linalg.norm(before - focal), rel=0.05)  # it turned, not zoomed
+    view.turn.setChecked(False)
+    assert "Left drag: move" in view.plotter.toolTip()

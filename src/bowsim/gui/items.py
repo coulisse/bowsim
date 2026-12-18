@@ -8,7 +8,7 @@ from math import cos, radians, sin
 
 import numpy as np
 
-from bowsim.schema.footprint import mark_house
+from bowsim.schema.footprint import mark_house, nearest_on_outline
 from bowsim.schema.models import (
     Anchor,
     Box,
@@ -16,6 +16,7 @@ from bowsim.schema.models import (
     Choke,
     Coax,
     Conductor,
+    Earthwork,
     Feature,
     LumpedLoad,
     Node,
@@ -25,7 +26,7 @@ from bowsim.schema.models import (
     Zone,
 )
 
-LAYER_OF = {"building": "buildings", "pv": "buildings", "downpipe": "buildings", "zone": "anchors", "boundary": "anchors", "feature": "buildings", "obstacle": "obstacles",
+LAYER_OF = {"building": "buildings", "pv": "buildings", "downpipe": "buildings", "zone": "anchors", "boundary": "anchors", "feature": "buildings", "obstacle": "obstacles", "earthwork": "obstacles",
             "anchor": "anchors", "box": "forbidden", "node": "antenna", "conductor": "antenna", "load": "antenna",
             "feed": "antenna", "source": "antenna", "cable": "cable", "choke": "cable", "radial": "cable",
             "shack": "station"}
@@ -39,6 +40,7 @@ class Item:
     draggable: bool = True
     label: str = ""
     height: float = 0.0  # extrusion for buildings, obstacles and boxes
+    radius: float = 0.0  # circle drawn around the position (terrain edits)
 
 
 def _p(*v) -> np.ndarray:
@@ -87,6 +89,8 @@ def items(project: Project) -> list[Item]:
     for o in env.obstacles:
         points = [_p(*q) for q in o.path_xyz] if o.type == "overhead_line" else [_p(*o.base_xyz)]
         out.append(Item(("obstacle", o.id), points, label=o.id, height=o.height_m))
+    for e in env.terrain_edits:
+        out.append(Item(("earthwork", e.id), [_p(*e.centre_xy, 0)], label=f"{e.id} {e.height_m:+g} m", radius=e.radius_m))
     for a in project.constraints.anchors:
         out.append(Item(("anchor", a.id), [_p(*a.xyz)], label=a.id))
     for box in project.constraints.forbidden_boxes_3d:
@@ -132,7 +136,7 @@ def model_of(project: Project, ref):
     env, antenna, station = project.environment, project.antenna, project.rf_station
     collections = {"building": env.buildings, "obstacle": env.obstacles, "anchor": project.constraints.anchors,
                    "box": project.constraints.forbidden_boxes_3d, "node": antenna.nodes, "feature": env.features,
-                   "zone": project.constraints.zones,
+                   "zone": project.constraints.zones, "earthwork": env.terrain_edits,
                    "conductor": antenna.conductors, "load": antenna.lumped_loads}
     if kind in collections:
         return next(o for o in collections[kind] if o.id == key)
@@ -158,7 +162,10 @@ def set_vertex(project: Project, ref, index: int, xyz: np.ndarray, anchor_id: st
     elif kind == "pv":
         next(b for b in project.environment.buildings if b.id == key[0]).roof.pv_polygons_3d[key[1]][index] = value
     elif kind == "downpipe":
-        next(b for b in project.environment.buildings if b.id == key[0]).downpipes_xy[key[1]] = value[:2]
+        b = next(b for b in project.environment.buildings if b.id == key[0])
+        b.downpipes_xy[key[1]] = nearest_on_outline(b.footprint_xy, value[:2])[0]  # a downpipe stays on its wall
+    elif kind == "earthwork":
+        model_of(project, ref).centre_xy = value[:2]
     elif kind == "zone":
         model_of(project, ref).points_xy[index] = value[:2]
     elif kind == "boundary":
@@ -205,10 +212,11 @@ def set_vertex(project: Project, ref, index: int, xyz: np.ndarray, anchor_id: st
 def delete(project: Project, ref) -> None:
     kind, key = ref
     env, antenna, station = project.environment, project.antenna, project.rf_station
-    if kind in ("building", "obstacle", "anchor", "box", "load", "feature", "zone"):
+    if kind in ("building", "obstacle", "anchor", "box", "load", "feature", "zone", "earthwork"):
         collection = {"building": env.buildings, "obstacle": env.obstacles, "anchor": project.constraints.anchors,
                       "box": project.constraints.forbidden_boxes_3d, "load": antenna.lumped_loads,
-                      "feature": env.features, "zone": project.constraints.zones}[kind]
+                      "feature": env.features, "zone": project.constraints.zones,
+                      "earthwork": env.terrain_edits}[kind]
         collection.remove(model_of(project, ref))
         if kind == "building":
             env.features = [f for f in env.features if f.building_id != key]
@@ -370,6 +378,14 @@ def add_obstacle(project: Project, kind: str, points) -> tuple:
                      crown_radius_m=3.0 if kind == "tree" else 0.0, diameter_mm=300 if kind == "tree" else 100)
     project.environment.obstacles.append(o)
     return ("obstacle", name)
+
+
+def add_earthwork(project: Project, centre, height_m: float, radius_m: float) -> tuple:
+    """A hill (positive height) or hollow (negative) with a slope of half its radius."""
+    name = next_id("hill_" if height_m >= 0 else "hollow_", [e.id for e in project.environment.terrain_edits])
+    project.environment.terrain_edits.append(
+        Earthwork(id=name, centre_xy=tuple(centre[:2]), height_m=height_m, radius_m=radius_m, edge_m=radius_m / 2))
+    return ("earthwork", name)
 
 
 def add_anchor(project: Project, xyz) -> tuple:

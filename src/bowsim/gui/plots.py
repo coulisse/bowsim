@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bowsim.terrain_gis import earthworks
+
 
 def azimuth_cut(pattern: np.ndarray, elevation: float) -> tuple[np.ndarray, np.ndarray]:
     els = np.unique(pattern[:, 1])
@@ -352,19 +354,22 @@ class LineChart(Chart):
         base = origin.alt_m if origin else 0.0
         azimuth = self.window_.cut_angles()[1]
         dem = self.window_.dem()
-        grid = self.figure.add_gridspec(2 if dem else 1, 1, height_ratios=[3, 2] if dem else [1])
+        edits = self.window_.doc.project.environment.terrain_edits
+        mapped = dem is not None or bool(edits)
+        grid = self.figure.add_gridspec(2 if mapped else 1, 1, height_ratios=[3, 2] if mapped else [1])
         section = self.figure.add_subplot(grid[-1, 0])
         key, _ = draw_section(section, profiles, azimuth, base, antenna_height(current.full))
         _, (d, h) = nearest_profile(profiles, azimuth)
         self.rows = [["distance_m", "altitude_m"], *[(float(a), float(base + b)) for a, b in zip(d, h)]]
-        if dem is None:
+        if not mapped:
             return
         radius = max(p[0][-1] for p in profiles.values())
         axis = self.figure.add_subplot(grid[0, 0])
         x = np.linspace(-radius, radius, 181)
         xx, yy = np.meshgrid(x, x)
-        covered = np.isfinite(dem.altitude(xx.ravel(), yy.ravel())).reshape(xx.shape)
-        relief = np.where(covered, base + dem.height(xx.ravel(), yy.ravel()).reshape(xx.shape), np.nan)
+        covered = np.isfinite(dem.altitude(xx.ravel(), yy.ravel())).reshape(xx.shape) if dem else True
+        ground = dem.height(xx.ravel(), yy.ravel()).reshape(xx.shape) if dem else 0.0
+        relief = np.where(covered, base + ground + earthworks.height(edits, xx, yy), np.nan)
         image = axis.pcolormesh(xx / 1000, yy / 1000, relief, cmap="terrain", shading="auto")
         axis.contour(xx / 1000, yy / 1000, relief, levels=12, colors="k", linewidths=0.3, alpha=0.5)
         self.figure.colorbar(image, ax=axis, label="Altitude (m)", shrink=0.85)

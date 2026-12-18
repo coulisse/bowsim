@@ -24,8 +24,65 @@ from bowsim.gui import items as scene
 from bowsim.gui import tiles
 from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE
 from bowsim.schema.footprint import balcony_outline, contains
-from bowsim.terrain_gis import enu
+from bowsim.terrain_gis import earthworks, enu
 from bowsim.terrain_gis.dem import Dem
+
+
+def _clip(points: np.ndarray, side: np.ndarray, keep_positive: bool) -> np.ndarray:
+    """Sutherland-Hodgman clip of a polygon (x, y rows) to one side of a line given by signed distances."""
+    out = []
+    for i in range(len(points)):
+        j = (i + 1) % len(points)
+        a, b = side[i] if keep_positive else -side[i], side[j] if keep_positive else -side[j]
+        if a >= 0:
+            out.append(points[i])
+        if (a >= 0) != (b >= 0):
+            out.append(points[i] + (points[j] - points[i]) * a / (a - b))
+    return np.array(out)
+
+
+def pitched_building(b, wall_colour: str, roof_colour: str) -> list[tuple[pv.PolyData, str]]:
+    """Walls up to the roof surface plus the roof, for a gable or shed roof on any footprint.
+
+    The ridge runs along X or Y (``ridge_axis``) through the middle of the footprint. This is how the roof is
+    drawn; only gable roofs on four-corner footprints enter the simulation (when made of metal).
+    """
+    fp = np.array(b.footprint_xy, float)
+    eave, ridge = b.eave_height_m, b.roof.ridge_height_m
+    along = np.array([1.0, 0.0]) if b.roof.ridge_axis == "X" else np.array([0.0, 1.0])
+    across = np.array([-along[1], along[0]])
+    centre = (fp.min(axis=0) + fp.max(axis=0)) / 2
+    shed = b.roof.type == "shed"
+    low, high = ((fp - centre) @ across).min(), ((fp - centre) @ across).max()
+    span = max(abs(low), abs(high)) or 1.0
+
+    def height(xy: np.ndarray) -> np.ndarray:
+        t = (np.atleast_2d(xy) - centre) @ across
+        return eave + (ridge - eave) * ((t - low) / ((high - low) or 1.0) if shed else 1 - np.abs(t) / span)
+
+    walls, roofs = [], []
+    t_all = (fp - centre) @ across
+    for i in range(len(fp)):
+        j = (i + 1) % len(fp)
+        p, q = fp[i], fp[j]
+        ring = [(*p, 0.0), (*q, 0.0), (*q, float(height(q)[0]))]
+        if not shed and t_all[i] * t_all[j] < 0:  # the ridge crosses this wall
+            m = p + (q - p) * t_all[i] / (t_all[i] - t_all[j])
+            ring.append((*m, ridge))
+        ring.append((*p, float(height(p)[0])))
+        walls.append(ring)
+    pieces = [fp] if shed else [part for part in (_clip(fp, t_all, True), _clip(fp, -t_all, True)) if len(part) >= 3]
+    for part in pieces:
+        roofs.append(np.column_stack((part, height(part))))
+
+    def merge(rings):
+        points, faces = [], []
+        for ring in rings:
+            faces += [len(ring), *range(len(points), len(points) + len(ring))]
+            points += [list(v) for v in ring]
+        return pv.PolyData(np.array(points), faces=faces).triangulate()
+
+    return [(merge(walls), wall_colour), (merge([list(map(tuple, r)) for r in roofs]), roof_colour)]
 
 
 def building_mesh(b) -> list[tuple[pv.PolyData, str]]:
@@ -33,31 +90,29 @@ def building_mesh(b) -> list[tuple[pv.PolyData, str]]:
     fp = np.array([[x, y, 0.0] for x, y in b.footprint_xy])
     n, h = len(fp), b.eave_height_m
     top = fp + [0, 0, h]
+    wall_colour = MY_HOUSE if b.is_host else MATERIAL[b.wall_material]
+    roof_colour = {"clay_tiles": "#a0462d", "tiles": "#8d4b3a", "sheet_metal": "#90a4ae", "wood": "#8d6e63",
+                   "concrete": "#9e9e9e"}[b.roof.material]
+    ridge = b.roof.ridge_height_m
+    if ridge and ridge > h and b.roof.type in ("gable", "shed") or (ridge and ridge > h and b.roof.type == "hip" and n != 4):
+        return pitched_building(b, wall_colour, roof_colour)
     points = np.vstack((fp, top))
     faces = []
     for i in range(n):
         j = (i + 1) % n
         faces += [4, i, j, n + j, n + i]
-    out = [(pv.PolyData(points, faces=faces), MY_HOUSE if b.is_host else MATERIAL[b.wall_material])]
-    roof_colour = {"clay_tiles": "#a0462d", "tiles": "#8d4b3a", "sheet_metal": "#90a4ae", "wood": "#8d6e63",
-                   "concrete": "#9e9e9e"}[b.roof.material]
-    ridge = b.roof.ridge_height_m
-    if n == 4 and b.roof.type in ("gable", "hip") and ridge:
+    out = [(pv.PolyData(points, faces=faces), wall_colour)]
+    if n == 4 and b.roof.type == "hip" and ridge:
         edge = fp[1] - fp[0]
         k = 0 if (abs(edge[0]) >= abs(edge[1])) == (b.roof.ridge_axis == "X") else 1
         q = [top[(k + i) % 4] for i in range(4)]
         r0, r1 = (q[0] + q[3]) / 2, (q[1] + q[2]) / 2
         r0[2] = r1[2] = ridge
-        if b.roof.type == "hip":
-            r0, r1 = r0 + (r1 - r0) * 0.25, r1 + (r0 - r1) * 0.25
+        r0, r1 = r0 + (r1 - r0) * 0.25, r1 + (r0 - r1) * 0.25
         pts = np.array([*q, r0, r1])
         out.append((pv.PolyData(pts, faces=[4, 0, 1, 5, 4, 4, 3, 2, 5, 4, 3, 0, 3, 4, 3, 1, 2, 5]), roof_colour))
-    elif n == 4 and b.roof.type == "shed" and ridge:
-        pts = top.copy()
-        pts[2:, 2] = ridge
-        out.append((pv.PolyData(pts, faces=[4, 0, 1, 2, 3]), roof_colour))
     else:
-        out.append((pv.PolyData(top, faces=[n, *range(n)]), roof_colour))
+        out.append((pv.PolyData(top, faces=[n, *range(n)]).triangulate(), roof_colour))
     return out
 
 
@@ -97,9 +152,11 @@ def feature_mesh(f) -> list[tuple[pv.PolyData, str, float]]:
     return out
 
 
-def terrain_mesh(dem: Dem, half: float, cells: int = 100) -> pv.StructuredGrid:
+def terrain_mesh(dem: Dem | None, half: float, cells: int = 100, edits=()) -> pv.StructuredGrid:
+    """Ground surface: the elevation data (if any) plus the terrain edits."""
     x, y = np.meshgrid(np.linspace(-half, half, cells + 1), np.linspace(-half, half, cells + 1))
-    return pv.StructuredGrid(x, y, dem.height(x, y) - 0.05)
+    z = (dem.height(x, y) if dem else np.zeros_like(x)) + earthworks.height(list(edits), x, y)
+    return pv.StructuredGrid(x, y, z - 0.05)
 
 
 def map_texture(source, origin, mesh: pv.DataSet, bounds: tuple[float, float, float, float], mpp: float):
@@ -130,6 +187,12 @@ def map_texture(source, origin, mesh: pv.DataSet, bounds: tuple[float, float, fl
     texture = pv.Texture(pixels[:, : canvas.width() * 3].reshape(canvas.height(), canvas.width(), 3).copy())
     texture.interpolate = True
     return texture
+
+
+def paled(colour: str, amount: float = 0.55) -> str:
+    """The colour blended with white."""
+    rgb = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(c + (255 - c) * amount):02x}" for c in rgb)
 
 
 def lobe_mesh(pattern: np.ndarray, column: int, centre, size: float, floor_db: float = 30.0,
@@ -169,6 +232,10 @@ class View3D(QWidget):
         self.size.setValue(12)
         for slider in (self.opacity, self.size):
             slider.setMinimumWidth(70)
+        self.turn = QCheckBox("Left button turns")
+        self.turn.setChecked(True)
+        self.turn.setToolTip("Left drag turns the view (right drag then moves it); untick to move with the left button "
+                             "and turn with the right one. Wheel: zoom.")
         self.cuts = QCheckBox("Cut planes")
         self.cuts.setChecked(True)
         self.extent = QComboBox()
@@ -181,6 +248,7 @@ class View3D(QWidget):
             bar.addWidget(widget)
         camera = QHBoxLayout()
         camera.addWidget(self.extent)
+        camera.addWidget(self.turn)
         camera.addStretch(1)
         for name, view in (("Top", "xy"), ("Front", "xz"), ("Side", "yz"), ("3D", "iso")):
             button = QPushButton(name)
@@ -199,9 +267,8 @@ class View3D(QWidget):
         self._ground_mesh: pv.DataSet | None = None
         self._ground_half = 0.0
         # Map-like mouse: drag moves, right drag rotates, wheel zooms, double click centres.
-        self.plotter.enable_custom_trackball_style(left="pan", middle="pan", right="rotate", shift_left="rotate",
-                                                   shift_right="pan")
-        self.plotter.setToolTip("Drag: move · Right drag: rotate · Wheel: zoom · Double click: edit a building, or centre here")
+        self.turn.toggled.connect(lambda _: self._mouse_style())
+        self._mouse_style()
         self.plotter.track_click_position(self._double_clicked, side="left", double=True)
         self._detail_timer = QTimer(self)
         self._detail_timer.setSingleShot(True)
@@ -214,6 +281,14 @@ class View3D(QWidget):
             check.toggled.connect(lambda _: self.refresh())
         for signal in (document.changed, document.selection_changed, document.layers_changed):
             signal.connect(self.refresh)
+
+    def _mouse_style(self) -> None:
+        left, right = ("rotate", "pan") if self.turn.isChecked() else ("pan", "rotate")
+        self.plotter.enable_custom_trackball_style(left=left, middle="pan", right=right, shift_left=right,
+                                                   shift_right=left)
+        self.plotter.setToolTip(f"Left drag: {'turn' if left == 'rotate' else 'move'} · Right drag: "
+                                f"{'move' if left == 'rotate' else 'turn'} · Wheel: zoom · "
+                                "Double click: edit a building, or centre here")
 
     def _extent_changed(self) -> None:
         self.refresh()
@@ -303,7 +378,9 @@ class View3D(QWidget):
             kind, key = item.ref
             name = f"{kind}:{key}"
             selected = item.ref in self.doc.selection
-            colour = "#ffd600" if selected else "#ff1744" if item.ref in errors else COLOURS[kind]
+            # A selection shows the colour of its tool button; the rest is paled so that it stands out.
+            colour = "#ff1744" if item.ref in errors else COLOURS[kind] if selected or not self.doc.selection \
+                else paled(COLOURS[kind])
             size = 0.12
             if kind == "building":
                 b = scene.model_of(project, item.ref)
@@ -350,6 +427,10 @@ class View3D(QWidget):
                 if result is None or kind in ("radial", "downpipe"):
                     self._add(name, pv.lines_from_points(pts).tube(radius=0.06 if kind != "conductor" else 0.08),
                               color=colour)
+            elif kind == "earthwork":
+                e = scene.model_of(project, item.ref)
+                top = float(earthworks.height([e], *e.centre_xy))
+                self._add(name, pv.Sphere(radius=0.6, center=[*e.centre_xy, top]), color=colour)
             else:
                 size = {"feed": 0.28, "anchor": 0.22, "shack": 0.35, "node": 0.14, "load": 0.2, "choke": 0.2,
                         "source": 0.2}[kind]
@@ -374,15 +455,16 @@ class View3D(QWidget):
         dem, origin = self.window_.dem(), self.doc.project.project_meta.origin_wgs84
         source = self.window_.map_source()
         self._ground_mesh = None
+        edits = self.doc.project.environment.terrain_edits
         half = float(self.extent.currentData()
-                     or max(np.abs([*low[:2], *high[:2]]).max() * 1.5, 300 if (dem or source) else 0))
-        if dem is None and source is None:
+                     or max(np.abs([*low[:2], *high[:2]]).max() * 1.5, 300 if (dem or source or edits) else 0))
+        if dem is None and source is None and not edits:
             ground = pv.Plane(center=((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, -0.02),
                               i_size=high[0] - low[0], j_size=high[1] - low[1], i_resolution=10, j_resolution=10)
             self._add("ground", ground, color="#c8d6b9", show_edges=True, edge_color="#b0c0a0")
             return
-        if dem:
-            mesh = terrain_mesh(dem, half)
+        if dem or edits:
+            mesh = terrain_mesh(dem, half, 200 if edits else 100, edits)
         else:
             x, y = np.meshgrid(np.linspace(-half, half, 21), np.linspace(-half, half, 21))
             mesh = pv.StructuredGrid(x, y, np.full_like(x, -0.05))
