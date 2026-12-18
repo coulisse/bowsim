@@ -161,3 +161,20 @@ def test_overlapping_station_objects_stop_the_search_with_their_names():
                                      Obstacle(id="mast_2", type="pole", base_xyz=(-8, -12, 2), height_m=6, diameter_mm=100)]
     with pytest.raises(ValueError, match="pole_1 and mast_2 overlap|mast_2 and pole_1 overlap"):
         search.search(project, workers=1)
+
+
+def test_dialog_explains_overlapping_objects_and_selects_them(window, qtbot):
+    from bowsim.schema.models import Obstacle
+
+    window.doc.edit(lambda p: p.environment.obstacles.extend([
+        Obstacle(id="pole_1", type="pole", base_xyz=(-8, -12, 0), height_m=10, diameter_mm=100),
+        Obstacle(id="mast_2", type="pole", base_xyz=(-8, -12, 2), height_m=6, diameter_mm=100)]))
+    dialog = AdvisorDialog(window)
+    qtbot.addWidget(dialog)
+    for band, (use, _) in dialog.bands.items():
+        use.setChecked(band == 20)
+    dialog.start(workers=1)
+    qtbot.waitUntil(lambda: dialog.start_button.isEnabled(), timeout=60000)
+    text = dialog.status.text()
+    assert "overlap" in text and "ValueError" not in text and "selected" in text
+    assert sorted(r[1] for r in window.doc.selection) == ["mast_2", "pole_1"]

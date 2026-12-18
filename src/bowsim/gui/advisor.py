@@ -27,8 +27,9 @@ from PySide6.QtWidgets import (
 )
 
 from bowsim.advisor.report import build_sheet
-from bowsim.advisor.search import EFFORT, FAMILIES, Outcome, families, search, usable_bands
+from bowsim.advisor.search import EFFORT, FAMILIES, Outcome, StationError, families, search, usable_bands
 from bowsim.core_em.engine import Cancelled
+from bowsim.gui import items as scene
 from bowsim.schema.catalogues import BANDS
 from bowsim.schema.models import Project
 
@@ -39,6 +40,7 @@ class Search(QThread):
     progress = Signal(int, int, str)
     succeeded = Signal(object)
     failed = Signal(str)
+    station_fault = Signal(str, list)
 
     def __init__(self, project: Project, workers: int | None = None, solver: str | None = None) -> None:
         super().__init__()
@@ -50,6 +52,8 @@ class Search(QThread):
             outcome = search(self.project, self.workers, self.solver, progress=self.progress.emit, cancel=self.cancel)
         except Cancelled:
             self.failed.emit("Search cancelled")
+        except StationError as error:
+            self.station_fault.emit(str(error), error.objects)
         except Exception as error:  # every failure must reach the user, not die with the thread
             self.failed.emit(f"{type(error).__name__}: {error}")
         else:
@@ -198,11 +202,17 @@ class AdvisorDialog(QDialog):
         self.thread.progress.connect(self._progress)
         self.thread.succeeded.connect(self.show_outcome)
         self.thread.failed.connect(self.status.setText)
+        self.thread.station_fault.connect(self._station_fault)
         self.thread.finished.connect(self._finished)
         self.start_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.status.setText("Starting…")
         self.thread.start()
+
+    def _station_fault(self, message: str, objects: list) -> None:
+        self.status.setText(message)
+        refs = [i.ref for i in scene.items(self.doc.project) if i.ref[1] in objects]
+        self.doc.select(*refs[:len(objects)])
 
     def cancel(self) -> None:
         if self.thread:

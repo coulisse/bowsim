@@ -231,15 +231,24 @@ def _cost(x: np.ndarray, project: Project, family: str, executable: str) -> floa
 
 # --- search -------------------------------------------------------------------
 
+class StationError(ValueError):
+    """The station itself cannot be simulated; ``objects`` are the ids of the things to fix."""
+
+    def __init__(self, message: str, objects: list[str]) -> None:
+        super().__init__(message)
+        self.objects = objects
+
+
 def station_faults(project: Project) -> None:
     """Refuse to search when two objects of the station overlap: NEC rejects every design built on them."""
     far = templates.build("dipole", (0.0, 0.0, 200.0), length_m=10.0)  # a probe, out of the way of the station
     probe = with_antenna(project, far, cable_to(project, np.array([0.0, 0.0, 200.0])))
     band = project.advisor_config.target_bands_m[0]
-    problems = [i.message for i in check_project(probe, centre(band), CHECK_PRESET) if i.code == "overlap"]
-    if problems:
-        raise ValueError("the station has objects that overlap, so no antenna can be simulated:\n"
-                         + "\n".join(problems[:5]))
+    found = [i for i in check_project(probe, centre(band), CHECK_PRESET) if i.code == "overlap"]
+    if found:
+        objects = sorted({part.split("/")[0] for i in found for part in i.item.split("|")})
+        raise StationError("The station has objects that overlap, so no antenna can be simulated:\n"
+                           + "\n".join(i.message for i in found[:5]) + "\nThey are selected in the drawing.", objects)
 
 
 def search(project: Project, workers: int | None = None, executable: str | None = None, progress=None,
