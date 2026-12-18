@@ -24,8 +24,14 @@
 - PyNEC solver (default, in a worker process) beside the external nec2++; `run.bat` for Windows.
 - Separate stations and antenna folders; antenna files name their station instead of copying it.
 - Python pinned to 3.12.
+- The Advisor shows how many of the designs tried so far could work (fit the site and have a usable band).
+
+- Antenna templates: V dipole, vertical dipole, sloper, G5RV, ground plane, quad loop, delta loop with 1-3 elements, Moxon
+  (Cebik's equations), hex beam, cobweb and Beverage; the Advisor tries the simple ones.
 
 ### Fixed
+- Two objects of the station that overlap (e.g. a fence post and a pole on the same line) made NEC reject every design in the
+  detailed check of the Advisor; the validator now reports it as an error naming both objects, and the Advisor stops at the start.
 - The window title lost its asterisk only after the next edit; a pitched roof chosen in the property form had no ridge and
   was neither drawn nor modelled; a selected object looked the same as the others in 3D.
 - Returning to the Antenna workspace with an unlinked file now offers the station just edited.

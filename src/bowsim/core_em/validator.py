@@ -13,7 +13,7 @@ from math import pi
 import numpy as np
 
 from bowsim.antenna.mechanics import analyse
-from bowsim.core_em.geometry import close_pairs
+from bowsim.core_em.geometry import close_pairs, segment_distance
 from bowsim.core_em.mesher import mesh, wavelength
 from bowsim.core_em.model import WireModel
 from bowsim.schema.models import Project
@@ -68,6 +68,12 @@ def check_model(model: WireModel, f_mhz: float, ground: bool = True) -> list[Iss
         a, b = model.wires[owner[i]], model.wires[owner[j]]
         involved = {a.role, b.role} & {"antenna", "feed", "shield"}
         item = f"{a.source}|{b.source}"
+        # NEC refuses wires whose axes lie inside each other's radius, whatever they belong to.
+        overlap = segment_distance(starts[i], ends[i], starts[j], ends[j]) < max(radii[i], radii[j])
+        if overlap:
+            add("error", "overlap", item, f"{a.source} and {b.source} overlap (their axes are inside each "
+                "other's wire radius): move or remove one of them")
+            continue
         add("error" if involved else "warning", "collision", item,
             f"{a.source} and {b.source}: axes closer than 3 radii away from a junction")
 

@@ -103,6 +103,25 @@ def obstruction_error(project: Project, points: np.ndarray) -> float:
     return error
 
 
+VERTICALS = ("vertical_radials", "ground_plane")
+MAST_NODE = {"directional": "driven_c", "moxon": "driven_c", "hexbeam": "driven_c", "cobweb": "feed",
+             "vertical_dipole": "feed"}
+
+
+def supported_nodes(antenna: Antenna, nodes: set[str]) -> set[str]:
+    """The points that must be held up by something: radial ends are tied off with cord, a beam sits on one mast
+    and a sloper hangs from its upper end only."""
+    if antenna.family in MAST_NODE:
+        return {MAST_NODE[antenna.family]}
+    if "reflector_feed" in nodes:  # loops of an array share one mast
+        return {"feed"}
+    if antenna.family == "sloper":
+        return {"a"}
+    if antenna.family in VERTICALS:
+        return {n for n in nodes if not (n.startswith("r") or n == "top")}
+    return nodes
+
+
 def violation(project: Project, antenna: Antenna, min_height_m: float) -> float:
     """Total metres by which an antenna breaks the installation rules.
 
@@ -110,12 +129,8 @@ def violation(project: Project, antenna: Antenna, min_height_m: float) -> float:
     points returns that distance plus ``UNSUPPORTED``, which keeps the search cheap and ordered.
     """
     nodes = {n.id: np.array(n.xyz, float) for n in antenna.nodes}
-    vertical = antenna.family == "vertical_radials"
-    # Radial ends are tied off with cord, and a beam sits on one mast: they need no support of their own.
-    if antenna.family == "directional":
-        supported = {"driven_c"}
-    else:
-        supported = {n for n in nodes if not (vertical and (n.startswith("r") or n == "top"))}
+    vertical = antenna.family in VERTICALS
+    supported = supported_nodes(antenna, set(nodes))
     total = sum(support_error(project, nodes[n]) for n in supported)
     if total > 0:
         return float(total + UNSUPPORTED)

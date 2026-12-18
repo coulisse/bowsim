@@ -9,11 +9,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import cos, radians, sin, sqrt
+from math import cos, log10, radians, sin, sqrt
 
 import numpy as np
 
-from bowsim.schema.models import Antenna, Conductor, Counterpoise, Feed, Node, Transformer
+from bowsim.schema.models import (
+    Antenna,
+    Conductor,
+    Counterpoise,
+    Feed,
+    LumpedLoad,
+    MatchingLine,
+    Node,
+    Transformer,
+)
 
 
 @dataclass(frozen=True)
@@ -38,7 +47,8 @@ def _dir(azimuth_deg: float, down_deg: float = 0.0) -> np.ndarray:
 
 def _antenna(family: str, points: dict[str, np.ndarray], wires: list[tuple[str, str, str]], feed: str,
              position: float = 0.0, ratio: float = 1.0, counterpoise: str = "coax_shield",
-             tension: float | None = 40.0, diameter: float = 2.0, material: str = "copper") -> Antenna:
+             tension: float | None = 40.0, diameter: float = 2.0, material: str = "copper",
+             matching_line: MatchingLine | None = None, loads: list[LumpedLoad] | None = None) -> Antenna:
     transformer = Transformer(type="none") if ratio == 1.0 else Transformer(type="unun", ratio=ratio)
     return Antenna(
         family=family,
@@ -46,7 +56,8 @@ def _antenna(family: str, points: dict[str, np.ndarray], wires: list[tuple[str, 
         conductors=[Conductor(id=i, **{"from": a}, to=b, tension_n=tension, diameter_mm=diameter,
                               material=material) for i, a, b in wires],
         feed=Feed(conductor_id=feed, position_norm=position, transformer=transformer,
-                  counterpoise=Counterpoise(type=counterpoise)),
+                  counterpoise=Counterpoise(type=counterpoise), matching_line=matching_line),
+        lumped_loads=loads or [],
     )
 
 
@@ -88,13 +99,49 @@ def _random_wire(o, p):
     return _antenna("random_wire", points, [("w1", "feed", "end")], "w1", ratio=p["ratio"])
 
 
+def _loop_array(family, o, p, sides, forward, along):
+    """Closed loops in vertical planes: a driven loop fed at the middle of its bottom side, and for 2-3 elements a
+    reflector (a little larger) and a director (a little smaller) spaced along ``forward``.
+
+    ``along`` is the direction of the bottom wire. Several loops share one mast, so they are rigid and need no sag.
+    """
+    count = round(p["elements"])
+    side0 = p["perimeter_m"] / sides
+    elements = [("", 0.0, 1.0)]
+    if count >= 2:
+        elements.append(("reflector_", -p["spacing_m"], p["reflector_ratio"]))
+    if count == 3:
+        elements.append(("director_", p["spacing_m"], p["director_ratio"]))
+    up = np.array([0.0, 0.0, 1.0])
+    points, wires = {}, []
+    for prefix, offset, ratio in elements:
+        side = side0 * ratio
+        centre = o + offset * forward
+        points[f"{prefix}feed"] = centre
+        points[f"{prefix}a"], points[f"{prefix}b"] = centre + side / 2 * along, centre - side / 2 * along
+        if sides == 3:
+            points[f"{prefix}top"] = centre + side * sqrt(3) / 2 * up
+            path = [f"{prefix}feed", f"{prefix}a", f"{prefix}top", f"{prefix}b"]
+        else:
+            points[f"{prefix}a2"] = points[f"{prefix}a"] + side * up
+            points[f"{prefix}b2"] = points[f"{prefix}b"] + side * up
+            path = [f"{prefix}feed", f"{prefix}a", f"{prefix}a2", f"{prefix}b2", f"{prefix}b"]
+        names = (["bottom_right", "right", "left", "bottom_left"] if sides == 3
+                 else ["bottom_right", "right", "top", "left", "bottom_left"])
+        wires += [(prefix + name, a, b) for name, a, b in zip(names, path, [*path[1:], path[0]], strict=True)]
+    rigid = count > 1
+    return _antenna(family, points, wires, "bottom_right", tension=None if rigid else 40.0,
+                    diameter=3.0 if rigid else 2.0)
+
+
 def _delta_loop(o, p):
-    # Equilateral triangle in a vertical plane, apex up, fed at the middle of the bottom side.
-    side = p["perimeter_m"] / 3
-    u, up = _dir(p["azimuth_deg"]), np.array([0.0, 0.0, side * sqrt(3) / 2])
-    points = {"feed": o, "a": o + side / 2 * u, "b": o - side / 2 * u, "top": o + up}
-    wires = [("bottom_right", "feed", "a"), ("right", "a", "top"), ("left", "top", "b"), ("bottom_left", "b", "feed")]
-    return _antenna("delta_loop", points, wires, "bottom_right")
+    # Triangle in a vertical plane, apex up; the bottom wire runs along the azimuth and the beam is at right angles.
+    return _loop_array("delta_loop", o, p, 3, _dir(p["azimuth_deg"] + 90), _dir(p["azimuth_deg"]))
+
+
+def _quad_loop(o, p):
+    # Square loops standing on a corner-free side; the beam fires along the azimuth.
+    return _loop_array("quad_loop", o, p, 4, _dir(p["azimuth_deg"]), _dir(p["azimuth_deg"] + 90))
 
 
 def _horizontal_loop(o, p):
@@ -105,15 +152,156 @@ def _horizontal_loop(o, p):
     return _antenna("horizontal_loop", points, wires, "s1")
 
 
-def _vertical(o, p):
+def _vertical(o, p, family="vertical_radials"):
     points = {"feed": o, "top": o + np.array([0.0, 0.0, p["height_m"]])}
     wires = [("radiator", "feed", "top")]
     n = round(p["radials"])
     for i in range(n):
         points[f"r{i + 1}"] = o + p["radial_length_m"] * _dir(p["azimuth_deg"] + i * 360 / n, p["radial_droop_deg"])
         wires.append((f"radial{i + 1}", "feed", f"r{i + 1}"))
-    return _antenna("vertical_radials", points, wires, "radiator", counterpoise="wires",
+    return _antenna(family, points, wires, "radiator", counterpoise="wires",
                     tension=None, diameter=25.0, material="aluminium")
+
+
+def _ground_plane(o, p):
+    return _vertical(o, p, "ground_plane")
+
+
+def _vertical_dipole(o, p):
+    half = p["length_m"] / 2
+    points = {"feed": o, "top": o + [0, 0, half], "bottom": o - [0, 0, half]}
+    return _antenna("vertical_dipole", points, [("lower", "feed", "bottom"), ("upper", "feed", "top")], "upper",
+                    tension=None, diameter=20.0, material="aluminium")
+
+
+def _sloper(o, p):
+    # A dipole on a slant: the upper end hangs from a support, the lower end is tied off near the ground.
+    half = p["length_m"] / 2
+    along = _dir(p["azimuth_deg"], -p["slope_deg"])
+    points = {"feed": o, "a": o + half * along, "b": o - half * along}
+    return _antenna("sloper", points, [("lower", "feed", "b"), ("upper", "feed", "a")], "upper")
+
+
+def _dipole_v(o, p):
+    return _dipole(o, p, -p["rise_deg"], "dipole_v")
+
+
+def _g5rv(o, p):
+    half = p["length_m"] / 2
+    points = {"feed": o, "a": o + half * _dir(p["azimuth_deg"]), "b": o + half * _dir(p["azimuth_deg"] + 180)}
+    line = MatchingLine(z0_ohm=p["line_z0_ohm"], length_m=p["line_length_m"], velocity_factor=p["line_vf"])
+    return _antenna("g5rv", points, [("left", "feed", "b"), ("right", "feed", "a")], "right", matching_line=line)
+
+
+def _beverage(o, p):
+    # A long wire with a resistor at the far end, dropped to a stake just above the ground (receiving antenna).
+    end = o + p["length_m"] * _dir(p["azimuth_deg"])
+    points = {"feed": o, "end": end, "stake": np.array([end[0], end[1], 0.15])}
+    loads = [LumpedLoad(id="termination", type="resistor", conductor_id="drop", position_norm=0.5,
+                        r_ohm=p["termination_ohm"])]
+    return _antenna("beverage", points, [("wire", "feed", "end"), ("drop", "end", "stake")], "wire", ratio=p["ratio"],
+                    tension=None, loads=loads)
+
+
+def _cobweb(o, p):
+    """Nested square dipoles in one horizontal plane, their feed points joined at the middle of the outer ones.
+
+    Each dipole is bent into three sides of a square (perimeter = its length) with its ends left open opposite
+    the feed. The joined feed points are a simplification of the real Cobweb's parallel feed lines.
+    """
+    rings = round(p["rings"])
+    ratios = [1.0, p["ring_2_ratio"], p["ring_3_ratio"]][:rings]
+    u, across = _dir(p["azimuth_deg"]), _dir(p["azimuth_deg"] + 90)  # u: from the feed side to the far side
+    outer = p["perimeter_m"] / 4
+    points, wires = {"feed": o}, []
+    for i, ratio in enumerate(ratios, 1):
+        side = outer * ratio
+        centre = o + (outer - side) / 2 * u
+        points[f"c{i}"] = centre if i > 1 else o
+        for tag, sign in (("a", 1), ("b", -1)):
+            corner = centre + sign * side / 2 * across
+            far = corner + side * u
+            end = far - sign * (side / 2 - COBWEB_GAP_M / 2) * across
+            for name, point in ((f"corner{i}{tag}", corner), (f"far{i}{tag}", far), (f"end{i}{tag}", end)):
+                points[name] = point
+            start = "feed" if i == 1 else f"c{i}"
+            wires += [(f"s{i}{tag}1", start, f"corner{i}{tag}"), (f"s{i}{tag}2", f"corner{i}{tag}", f"far{i}{tag}"),
+                      (f"s{i}{tag}3", f"far{i}{tag}", f"end{i}{tag}")]
+        if i > 1:  # joins the ring's feed point to the outer one with a short stub
+            wires.append((f"stub{i}", "feed", f"c{i}"))
+    return _antenna("cobweb", points, wires, "s1a1", tension=None, diameter=3.0)
+
+
+COBWEB_GAP_M = 0.1
+
+
+def moxon_dimensions(f_mhz: float, wire_diameter_mm: float) -> dict[str, float]:
+    """Moxon rectangle A (width), B (driver tail), C (gap), D (reflector tail) in metres.
+
+    Regression equations of L. B. Cebik, W4RNL, "Designing Moxon Rectangles by Equation and by Model"
+    (antenna2.github.io/cebik/content/moxon/moxgen.html), fitted to NEC models of a 50 ohm rectangle in free space.
+    Valid for uniform wires of 1e-5 to 1e-2 wavelengths in diameter.
+    """
+    wavelength = 299.7925 / f_mhz
+    log_d = log10(wire_diameter_mm / 1000 / wavelength)
+    if not -5 <= log_d <= -2:
+        raise ValueError(f"wire diameter {wire_diameter_mm} mm is {10 ** log_d:.1e} wavelengths: the Moxon equations "
+                         "hold between 1e-5 and 1e-2")
+    a = -0.0008571428571 * log_d**2 - 0.009571428571 * log_d + 0.3398571429
+    b = -0.002142857143 * log_d**2 - 0.02035714286 * log_d + 0.008285714286
+    c = 0.001809523381 * log_d**2 + 0.01780952381 * log_d + 0.05164285714
+    d = 0.001 * log_d + 0.07178571429
+    return {"width_m": a * wavelength, "driver_tail_m": b * wavelength, "gap_m": c * wavelength,
+            "reflector_tail_m": d * wavelength}
+
+
+def _moxon(o, p):
+    u, across = _dir(p["azimuth_deg"]), _dir(p["azimuth_deg"] + 90)  # u: forward, towards the driven element
+    depth = p["driver_tail_m"] + p["gap_m"] + p["reflector_tail_m"]
+    half = p["width_m"] / 2
+    back = o - depth * u
+    points = {"driven_c": o, "reflector_c": back}
+    wires = []
+    for tag, sign in (("a", 1), ("b", -1)):
+        points[f"driven_{tag}"] = o + sign * half * across
+        points[f"driven_{tag}_tip"] = points[f"driven_{tag}"] - p["driver_tail_m"] * u
+        points[f"reflector_{tag}"] = back + sign * half * across
+        points[f"reflector_{tag}_tip"] = points[f"reflector_{tag}"] + p["reflector_tail_m"] * u
+        wires += [(f"driven_{tag}", "driven_c", f"driven_{tag}"), (f"driven_{tag}_tail", f"driven_{tag}", f"driven_{tag}_tip"),
+                  (f"reflector_{tag}", "reflector_c", f"reflector_{tag}"),
+                  (f"reflector_{tag}_tail", f"reflector_{tag}", f"reflector_{tag}_tip")]
+    return _antenna("moxon", points, wires, "driven_a", tension=None, diameter=p["wire_mm"], material="copper")
+
+
+def _hexbeam(o, p):
+    """Two elements in a horizontal plane, each a straight centre section with the ends bent away at an angle.
+
+    The driven element's wings bend back towards the reflector, the reflector's wings bend forward, so the wire
+    tips come close together as in a hex beam. A simplified single-band version: the dimensions are starting
+    points to be tuned with the simulation, not a published design.
+    """
+    u, across = _dir(p["azimuth_deg"]), _dir(p["azimuth_deg"] + 90)
+    angle = radians(p["wing_angle_deg"])
+    points, wires, wings = {}, [], []
+    for name, offset, length, toward in (("driven", 0.0, p["driven_m"], -1.0),
+                                         ("reflector", -p["spacing_m"], p["reflector_m"], 1.0)):
+        centre = o + offset * u
+        middle = length * p["centre_fraction"]
+        wing = (length - middle) / 2
+        wings.append(wing * sin(angle))
+        points[f"{name}_c"] = centre
+        for tag, sign in (("a", 1), ("b", -1)):
+            points[f"{name}_{tag}"] = centre + sign * middle / 2 * across
+            points[f"{name}_{tag}_tip"] = (points[f"{name}_{tag}"] + wing * cos(angle) * sign * across
+                                           + toward * wing * sin(angle) * u)
+            wires += [(f"{name}_{tag}", f"{name}_c", f"{name}_{tag}"),
+                      (f"{name}_{tag}_wing", f"{name}_{tag}", f"{name}_{tag}_tip")]
+    if p["spacing_m"] - sum(wings) < HEX_MIN_TIP_GAP_M:
+        raise ValueError("the wire tips of the two elements would touch: increase the spacing or the wing angle")
+    return _antenna("hexbeam", points, wires, "driven_a", tension=None, diameter=5.0, material="aluminium")
+
+
+HEX_MIN_TIP_GAP_M = 0.2
 
 
 def _yagi(o, p):
@@ -150,7 +338,25 @@ TEMPLATES: dict[str, Template] = {
            ratio=(4, 1, 9, ":1")),
         _t("random_wire", _random_wire, length_m=(16.2, 3, 80, "m"), droop_deg=(0, -60, 60, "deg"),
            ratio=(9, 1, 9, ":1")),
-        _t("delta_loop", _delta_loop, perimeter_m=(21.5, 8, 170, "m")),
+        _t("dipole_v", _dipole_v, length_m=(20.0, 3, 160, "m"), rise_deg=(30, 0, 60, "deg")),
+        _t("vertical_dipole", _vertical_dipole, length_m=(10.1, 2, 80, "m")),
+        _t("sloper", _sloper, length_m=(20.2, 3, 160, "m"), slope_deg=(45, 10, 80, "deg")),
+        _t("g5rv", _g5rv, length_m=(31.1, 10, 80, "m"), line_length_m=(10.36, 2, 30, "m"),
+           line_z0_ohm=(300, 100, 600, "ohm"), line_vf=(0.85, 0.5, 1, "")),
+        _t("delta_loop", _delta_loop, perimeter_m=(21.5, 8, 170, "m"), elements=(1, 1, 3, ""),
+           spacing_m=(4.0, 0.3, 20, "m"), reflector_ratio=(1.05, 1.0, 1.2, ""), director_ratio=(0.95, 0.8, 1.0, "")),
+        _t("quad_loop", _quad_loop, perimeter_m=(21.5, 8, 170, "m"), elements=(2, 1, 3, ""),
+           spacing_m=(4.0, 0.3, 20, "m"), reflector_ratio=(1.05, 1.0, 1.2, ""), director_ratio=(0.95, 0.8, 1.0, "")),
+        _t("cobweb", _cobweb, rings=(2, 1, 3, ""), perimeter_m=(10.7, 3, 90, "m"), ring_2_ratio=(0.67, 0.3, 0.95, ""),
+           ring_3_ratio=(0.5, 0.2, 0.9, "")),
+        _t("moxon", _moxon, **{k: (round(v, 3), 0.01, 60, "m") for k, v in moxon_dimensions(14.2, 2.0).items()},
+           wire_mm=(2.0, 0.5, 30, "mm")),
+        _t("hexbeam", _hexbeam, driven_m=(9.8, 3, 45, "m"), reflector_m=(10.3, 3, 45, "m"),
+           centre_fraction=(0.4, 0.1, 0.8, ""), wing_angle_deg=(25, 5, 60, "deg"), spacing_m=(3.0, 0.5, 12, "m")),
+        _t("ground_plane", _ground_plane, height_m=(5.1, 1, 30, "m"), radials=(4, 2, 16, ""),
+           radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg")),
+        _t("beverage", _beverage, length_m=(80.0, 20, 300, "m"), termination_ohm=(500, 100, 1000, "ohm"),
+           ratio=(9, 1, 16, ":1")),
         _t("horizontal_loop", _horizontal_loop, perimeter_m=(42.5, 8, 170, "m")),
         _t("vertical_radials", _vertical, height_m=(5.1, 1, 30, "m"), radials=(4, 2, 16, ""),
            radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(0, 0, 60, "deg")),

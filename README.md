@@ -32,7 +32,21 @@ Implemented (M1, subject to the status above):
 - JSON project files with schema version and migration.
 - Station position as latitude and longitude, or as a Maidenhead locator (4, 6 or 8 characters).
 - Cable, ground, material, band and preset catalogues with sources.
-- Ten antenna templates; wire sag, cut length and anchor loads.
+- Twenty antenna templates (`Antenna > Insert template`); wire sag, cut length and anchor loads:
+  dipole, V (`dipole_v`), inverted V, vertical dipole, sloper, fan dipole, G5RV, end-fed half wave, off-centre fed,
+  random wire, delta loop and quad loop (1 to 3 elements), horizontal loop, vertical with radials, ground plane,
+  2-3 element beam, Moxon, hex beam, cobweb, Beverage.
+  - The Moxon dimensions come from L. B. Cebik's regression equations (`templates.moxon_dimensions`, valid for wires
+    of 1e-5 to 1e-2 wavelengths), checked against his modelled table and with NEC (R 40-70 ohm, F/B above 10 dB).
+  - The G5RV carries its ladder line as the feed's matching line (lossless in the model).
+  - **Simplified**: the hex beam is a single-band, two-element shape of my own with starting dimensions, not a published
+    design; the cobweb joins the feed points of its nested square dipoles with short stubs instead of the parallel
+    feed lines of the real one (about 10 ohm, as the sources say, so it needs a 4:1 balun); the Beverage is
+    terminated by a resistor to a stake 0.15 m above the ground, not into the earth, and it is a receiving antenna:
+    its low efficiency is meant. Spiderweb is not included: I found no construction details to build it from.
+  - The Antenna Advisor tries dipole, V dipole, inverted V, sloper, fan dipole, G5RV, EFHW, off-centre fed, random
+    wire, delta loop, horizontal loop, vertical with radials, ground plane and the 2-3 element beam; the other
+    templates are for the editor.
 - Wire-grid meshing of buildings, poles, overhead lines and trees; included/excluded object lists.
 - Coax shield, chokes, balun common-mode impedance, ground rod and raised radials.
 - Pre-simulation validation; NEC deck export and import.
@@ -243,7 +257,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run on Python 3.12 with PyNEC 2.4.1: 185 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); with nec2++ 2.3.5 (commit 507341f) also installed: 188 passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 222 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); with nec2++ 2.3.5 (commit 507341f) also installed: 225 passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |

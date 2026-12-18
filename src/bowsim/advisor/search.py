@@ -17,17 +17,19 @@ from math import log2, sqrt
 import numpy as np
 from scipy.optimize import differential_evolution
 
-from bowsim.advisor.placement import violation
+from bowsim.advisor.placement import VERTICALS, violation
 from bowsim.antenna import templates
 from bowsim.core_em.engine import Cancelled, EngineError, make_engine
 from bowsim.core_em.simulate import Scenario, average_gain, evaluate
+from bowsim.core_em.validator import check_project
 from bowsim.schema.catalogues import BANDS
 from bowsim.schema.models import Antenna, Coax, Project
 
 FAMILIES = {"dipole": "Dipole", "dipole_inv_v": "Inverted V", "fan_dipole": "Fan dipole", "efhw": "End-fed half wave",
             "ocf_windom": "Off-centre fed (Windom)", "random_wire": "Random wire with unun",
             "delta_loop": "Delta loop", "horizontal_loop": "Horizontal loop",
-            "vertical_radials": "Vertical with radials", "directional": "2-3 element beam"}
+            "vertical_radials": "Vertical with radials", "directional": "2-3 element beam",
+            "dipole_v": "V dipole", "sloper": "Sloper", "g5rv": "G5RV", "ground_plane": "Ground plane"}
 EFFORT = {"quick": (10, 4), "normal": (20, 9), "thorough": (30, 19)}  # candidates per generation, generations
 RATIOS = {"efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
 SEARCH_PRESET, CHECK_PRESET = "draft", "balanced"
@@ -100,7 +102,7 @@ def bounds(project: Project, family: str) -> list[tuple[float, float]]:
     low, high = np.min(points, axis=0), np.max(points, axis=0) + 0.01
     top = max([z.max_height_m for z in project.constraints.zones]
               + [a.xyz[2] + a.max_mast_add_m for a in project.constraints.anchors])
-    bottom = 0.5 if family == "vertical_radials" else project.advisor_config.min_wire_height_m
+    bottom = 0.5 if family in VERTICALS else project.advisor_config.min_wire_height_m
     sites = len([a for a in project.constraints.anchors if a.allow_feedpoint])
     return [(float(low[0]), float(high[0])), (float(low[1]), float(high[1])), (bottom, max(top, bottom + 0.1)),
             (-float(max(sites, 1)), float(sites))] \
@@ -114,11 +116,13 @@ def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, floa
         a = anchors[min(int(x[3]), len(anchors) - 1)]
         position = np.array([a.xyz[0], a.xyz[1], min(position[2], a.xyz[2] + a.max_mast_add_m)])
     values = dict(zip(templates.TEMPLATES[family].params, (float(v) for v in x[4:]), strict=True))
-    for name in ("radials", "elements"):
+    for name in ("radials", "elements", "rings"):
         if name in values:
             values[name] = float(round(values[name]))
     if family in RATIOS:
         values["ratio"] = min(RATIOS[family], key=lambda r: abs(r - values["ratio"]))
+    if family == "delta_loop":
+        values["elements"] = 1.0  # a single loop here; arrays are for the editor
     values = {k: round(v, 2) for k, v in values.items()}
     position = np.round(position, 2)
     return position, values, templates.build(family, tuple(position), **values)
@@ -207,19 +211,36 @@ def assess(project: Project, preset: str, executable: str, mapper=map) -> list[B
     return list(mapper(job, project.advisor_config.target_bands_m))
 
 
-def _cost(x: np.ndarray, project: Project, family: str, executable: str) -> float:
+def _probe(x: np.ndarray, project: Project, family: str, executable: str) -> tuple[float, int]:
+    """Cost of a design, and how many target bands it can use (0 when it does not fit or cannot be run)."""
     position, _, antenna = decode(project, family, x)
     error = violation(project, antenna, project.advisor_config.min_wire_height_m)
     if error > 0:
-        return INFEASIBLE + error
+        return INFEASIBLE + error, 0
     try:
         trial = with_antenna(project, antenna, cable_to(project, position))
-        return -total(project, assess(trial, SEARCH_PRESET, executable))
+        bands = assess(trial, SEARCH_PRESET, executable)
+        return -total(project, bands), len(usable_bands(project, bands))
     except (ValueError, EngineError):  # a geometry NEC cannot model
-        return 2 * INFEASIBLE
+        return 2 * INFEASIBLE, 0
+
+
+def _cost(x: np.ndarray, project: Project, family: str, executable: str) -> float:
+    return _probe(x, project, family, executable)[0]
 
 
 # --- search -------------------------------------------------------------------
+
+def station_faults(project: Project) -> None:
+    """Refuse to search when two objects of the station overlap: NEC rejects every design built on them."""
+    far = templates.build("dipole", (0.0, 0.0, 200.0), length_m=10.0)  # a probe, out of the way of the station
+    probe = with_antenna(project, far, cable_to(project, np.array([0.0, 0.0, 200.0])))
+    band = project.advisor_config.target_bands_m[0]
+    problems = [i.message for i in check_project(probe, centre(band), CHECK_PRESET) if i.code == "overlap"]
+    if problems:
+        raise ValueError("the station has objects that overlap, so no antenna can be simulated:\n"
+                         + "\n".join(problems[:5]))
+
 
 def search(project: Project, workers: int | None = None, executable: str | None = None, progress=None,
            cancel=None) -> Outcome:
@@ -233,6 +254,7 @@ def search(project: Project, workers: int | None = None, executable: str | None 
     if not project.advisor_config.target_bands_m:
         raise ValueError("choose at least one band")
     executable = make_engine(executable).executable
+    station_faults(project)
     cfg = project.advisor_config
     size, generations = EFFORT[cfg.effort]
     chosen = families(project)
@@ -245,6 +267,7 @@ def search(project: Project, workers: int | None = None, executable: str | None 
         pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
     rng = np.random.default_rng(cfg.seed)
     outcome = Outcome([], {})
+    tried = promising = 0
 
     def check_cancel() -> None:
         if cancel is not None and cancel.is_set():
@@ -267,14 +290,20 @@ def search(project: Project, workers: int | None = None, executable: str | None 
                 done = (number + 1) * (steps // len(chosen))
                 continue
 
-            def mapper(func, values, name=name):
+            def mapper(_func, values, name=name, family=family):
+                nonlocal tried, promising
                 out = []
                 values = list(values)
                 for chunk in range(0, len(values), workers):
                     check_cancel()
                     part = values[chunk:chunk + workers]
-                    out += list(pool.map(func, part) if pool else map(func, part))
-                    report(f"{name}: optimising", len(part))
+                    probe = partial(_probe, project=project, family=family, executable=executable)
+                    results = list(pool.map(probe, part) if pool else map(probe, part))
+                    out += [cost for cost, _ in results]
+                    tried += len(part)
+                    promising += sum(1 for _, usable in results if usable > 0)
+                    report(f"{name}: optimising. {promising} of {tried} designs tried could work "
+                           "(they fit the site and have a usable band)", len(part))
                 return out
 
             result = differential_evolution(
@@ -296,7 +325,7 @@ def search(project: Project, workers: int | None = None, executable: str | None 
                 outcome.rejected[family] = candidate
             else:
                 outcome.candidates.append(candidate)
-            report(f"{name}: done", 1)
+            report(f"{name}: done. {promising} of {tried} designs tried so far could work", 1)
     finally:
         if pool:
             pool.shutdown(cancel_futures=True)

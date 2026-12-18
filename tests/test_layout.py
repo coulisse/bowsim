@@ -170,3 +170,14 @@ def test_3d_view_turns_with_the_left_button(window, qtbot):
     assert np.linalg.norm(after - focal) == pytest.approx(np.linalg.norm(before - focal), rel=0.05)  # it turned, not zoomed
     view.turn.setChecked(False)
     assert "Left drag: move" in view.plotter.toolTip()
+
+
+def test_every_template_can_be_inserted_from_the_dialog(qtbot):
+    from bowsim.antenna import templates
+    from bowsim.gui.dialogs import TemplateDialog
+
+    dialog = TemplateDialog(None, [], (0.0, 0.0, 12.0))
+    qtbot.addWidget(dialog)
+    for name in templates.TEMPLATES:
+        dialog.name.setCurrentText(name)
+        assert dialog.build().family == name

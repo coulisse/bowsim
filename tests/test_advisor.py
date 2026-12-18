@@ -141,3 +141,23 @@ def test_drawing_an_area_and_a_boundary(window, monkeypatch):
         window.finish(window.views["plan"])
     constraints = window.doc.project.constraints
     assert constraints.zones[0].max_height_m == 8 and len(constraints.boundary_xy) == 3
+
+
+@pytest.mark.nec
+def test_progress_counts_the_designs_that_could_work(engine):
+    texts = []
+    project = site(target_bands_m=[20], family_priorities=["dipole"], effort="quick")
+    project.rf_station.atu.location = "shack"  # with a tuner every design that can be simulated has a usable band
+    search.search(project, workers=1, progress=lambda done, total, text: texts.append(text))
+    counted = [t for t in texts if "designs tried" in t]
+    assert counted and any(" of " in t and not t.split(". ")[1].startswith("0 of") for t in counted)
+
+
+def test_overlapping_station_objects_stop_the_search_with_their_names():
+    from bowsim.schema.models import Obstacle
+
+    project = site(target_bands_m=[20])
+    project.environment.obstacles = [Obstacle(id="pole_1", type="pole", base_xyz=(-8, -12, 0), height_m=10, diameter_mm=100),
+                                     Obstacle(id="mast_2", type="pole", base_xyz=(-8, -12, 2), height_m=6, diameter_mm=100)]
+    with pytest.raises(ValueError, match="pole_1 and mast_2 overlap|mast_2 and pole_1 overlap"):
+        search.search(project, workers=1)
