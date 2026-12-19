@@ -46,3 +46,28 @@ def test_simulating_an_empty_antenna_says_what_is_missing():
 def test_the_advisor_does_not_need_an_antenna():
     project = new_project()
     assert search.families(project)  # the search starts from the site, not from the drawn antenna
+
+
+@pytest.mark.nec
+def test_the_simulation_runs_in_its_own_process_and_can_be_cancelled(qtbot):
+    import os
+
+    from bowsim.antenna import templates
+    from bowsim.core_em.engine import make_engine
+    from bowsim.gui.worker import Simulation
+
+    project = new_project()
+    project.antenna = templates.build("dipole", (0.0, 0.0, 10.0), length_m=20.0)
+    worker = Simulation(project, [7.1], "draft", make_engine(), False)
+    with qtbot.waitSignal(worker.succeeded, timeout=120000) as done:
+        worker.start()
+        qtbot.waitUntil(lambda: worker.process is not None, timeout=10000)
+        assert worker.process.pid != os.getpid()
+    assert len(done.args[0]) == 1 and done.args[0][0].f_mhz == 7.1
+    worker.wait()
+
+    stopped = Simulation(project, [7.1, 14.2, 21.2], "draft", make_engine(), True)
+    stopped.cancel()
+    with qtbot.waitSignal(stopped.cancelled, timeout=60000):
+        stopped.start()
+    stopped.wait()
