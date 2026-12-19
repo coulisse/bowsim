@@ -22,11 +22,12 @@ from __future__ import annotations
 import itertools
 from cmath import rect
 from math import ceil, pi, radians
+from typing import Self
 
 import numpy as np
 
 from bowsim.antenna.mechanics import sag, wire_points
-from bowsim.core_em.geometry import segment_distance
+from bowsim.core_em.geometry import edge_collides
 from bowsim.core_em.loads import insulation_inductance, load_impedance
 from bowsim.core_em.model import Line, Load, WireModel
 from bowsim.schema.catalogues import CONDUCTIVITY, PRESETS, dielectric
@@ -261,9 +262,9 @@ class _Grid:
                 if j < nv:
                     self.edge(g[i, j], g[i, j + 1], radius, sigma, r_per_m)
 
-    def emit(self, model: WireModel, role: str, seg: float, taken: list, cable: list) -> None:
+    def emit(self, model: WireModel, role: str, seg: float, taken: _Edges, cable: _Edges) -> None:
         """Add the edges as wires, except those that collide with the cable or a previous building."""
-        own = []
+        own = _Edges()
         for (a, b), (radius, sigma, r_per_m) in self.edges.items():
             if _collides(np.array(a), np.array(b), radius, cable):
                 model.note(f"{role}: the wire grid is opened where the cable or ground lead passes closer than 3 "
@@ -276,7 +277,7 @@ class _Grid:
                 model.note("grid wires that would overlap another object (adjoining buildings, a pole beside a fence) "
                            "were modelled once; the pole or the first structure is kept", True)
                 continue
-            own.append((np.array(a), np.array(b), radius))
+            own.append((a, b, radius))
             n = _segments(float(np.linalg.norm(np.subtract(a, b))), seg)
             index = model.add(a, b, radius, n, role, role)
             if sigma is not None:
@@ -286,20 +287,37 @@ class _Grid:
         taken += own
 
 
-def _collides(a: np.ndarray, b: np.ndarray, radius: float, taken: list, factor: float = 3.0) -> bool:
+class _Edges:
+    """Edges (start, end, radius) kept in arrays, so that the collision test runs in compiled code."""
+
+    def __init__(self, edges=()) -> None:
+        self.count = 0
+        self.starts, self.ends, self.radii = np.empty((64, 3)), np.empty((64, 3)), np.empty(64)
+        self.extend(edges)
+
+    def append(self, edge) -> None:
+        a, b, radius = edge
+        if self.count == len(self.radii):
+            self.starts, self.ends = np.concatenate([self.starts] * 2), np.concatenate([self.ends] * 2)
+            self.radii = np.concatenate([self.radii] * 2)
+        self.starts[self.count], self.ends[self.count], self.radii[self.count] = a, b, radius
+        self.count += 1
+
+    def extend(self, edges) -> None:
+        for edge in edges:
+            self.append(edge)
+
+    def __iadd__(self, edges) -> Self:
+        self.extend(edges)
+        return self
+
+    def __iter__(self):
+        return iter(zip(self.starts[:self.count], self.ends[:self.count], self.radii[:self.count], strict=True))
+
+
+def _collides(a: np.ndarray, b: np.ndarray, radius: float, taken: _Edges, factor: float = 3.0) -> bool:
     """True if edge a-b overlaps, or passes within ``factor`` radii of, an edge without meeting it at a node."""
-    for c, d, other in taken:
-        limit = factor * max(radius, other)
-        if np.any(np.minimum(a, b) > np.maximum(c, d) + limit) or np.any(np.minimum(c, d) > np.maximum(a, b) + limit):
-            continue
-        shared = [(p, q, s, t) for p, q in ((a, b), (b, a)) for s, t in ((c, d), (d, c)) if np.allclose(p, s, atol=2e-3)]
-        if shared:
-            p, q, s, t = shared[0]
-            if (q - p) @ (t - s) > np.cos(np.radians(15)) * np.linalg.norm(q - p) * np.linalg.norm(t - s):
-                return True
-        elif segment_distance(a, b, c, d) < limit:
-            return True
-    return False
+    return edge_collides(a, b, radius, taken.starts, taken.ends, taken.radii, taken.count, factor)
 
 
 def _merge_short_sides(fp: list[np.ndarray], shortest: float) -> list[np.ndarray]:
@@ -316,7 +334,7 @@ def _merge_short_sides(fp: list[np.ndarray], shortest: float) -> list[np.ndarray
 
 def _building(model: WireModel, b: Building, spacing: float, radius_limit: float, lam: float,
               reactive: bool, seg: float, f_mhz: float,
-              taken: list, cable: list) -> None:
+              taken: _Edges, cable: _Edges) -> None:
     fp = [np.array([x, y, 0.0]) for x, y in b.footprint_xy]
     spacing = min(spacing, MAX_GRID_SPACING)
     metal_radius = spacing / (2 * pi)
@@ -423,7 +441,7 @@ def _building(model: WireModel, b: Building, spacing: float, radius_limit: float
 
 
 def _obstacle(model: WireModel, o: Obstacle, radius_limit: float, lam: float, reactive: bool,
-              spacing: float, seg: float, taken: list) -> None:
+              spacing: float, seg: float, taken: _Edges) -> None:
     z_min = max(0.001 * lam, 0.1)
     if o.type == "overhead_line":
         pts = [np.array(p, float) for p in o.path_xyz]
@@ -458,8 +476,8 @@ def _obstacle(model: WireModel, o: Obstacle, radius_limit: float, lam: float, re
     model.included.append({"id": o.id, "method": "MoM wire", "parts": o.type})
 
 
-def _feature(model: WireModel, f: Feature, spacing: float, radius_limit: float, lam: float, taken: list,
-             cable: list, f_mhz: float) -> None:
+def _feature(model: WireModel, f: Feature, spacing: float, radius_limit: float, lam: float, taken: _Edges,
+             cable: _Edges, f_mhz: float) -> None:
     """Metal parts and reinforced-concrete balcony floors as wire grids (project specification 3.3)."""
     metal = f.material == "metal" and f.height_m > 0
     slab = f.type == "balcony" and f.concrete_slab and f.depth_m > 0
@@ -529,8 +547,8 @@ def mesh(project: Project, f_mhz: float, preset: str | None = None, objects: boo
     if objects:
         spacing = lam_min / spec.grid_div / refine
         radius_limit = spec.grid_radius_wl * lam
-        taken: list = []
-        cable = [(np.array(w.start), np.array(w.end), w.radius) for w in model.wires if w.role in ("shield", "ground")]
+        taken = _Edges()
+        cable = _Edges((w.start, w.end, w.radius) for w in model.wires if w.role in ("shield", "ground"))
         for o in project.environment.obstacles:  # poles and trunks first: grids of other objects open around them
             _obstacle(model, o, radius_limit, lam, spec.reactive_dielectrics, spacing, seg, taken)
         for f in project.environment.features:  # before the walls: where they overlap, the metal is kept

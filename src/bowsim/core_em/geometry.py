@@ -44,3 +44,40 @@ def close_pairs(starts: np.ndarray, ends: np.ndarray, radii: np.ndarray, nodes: 
     for k in range(len(found)):
         out[k, 0], out[k, 1] = found[k]
     return out
+
+
+@njit(cache=True)
+def edge_collides(a: np.ndarray, b: np.ndarray, radius: float, starts: np.ndarray, ends: np.ndarray,
+                  radii: np.ndarray, count: int, factor: float) -> bool:
+    """True if edge a-b overlaps, or passes within ``factor`` radii of, one of the first ``count`` edges.
+
+    An edge that meets another at a node (within 2 mm) collides only if it runs along it, within 15 degrees.
+    """
+    cos_limit = np.cos(np.radians(15.0))
+    for i in range(count):
+        c, d = starts[i], ends[i]
+        limit = factor * max(radius, radii[i])
+        apart = False
+        for k in range(3):
+            if (min(a[k], b[k]) > max(c[k], d[k]) + limit) or (min(c[k], d[k]) > max(a[k], b[k]) + limit):
+                apart = True
+                break
+        if apart:
+            continue
+        shared = False
+        for first in range(2):
+            p, q = (a, b) if first == 0 else (b, a)
+            for second in range(2):
+                s, t = (c, d) if second == 0 else (d, c)
+                if abs(p[0] - s[0]) <= 2e-3 + 1e-5 * abs(s[0]) and abs(p[1] - s[1]) <= 2e-3 + 1e-5 * abs(s[1]) \
+                        and abs(p[2] - s[2]) <= 2e-3 + 1e-5 * abs(s[2]):
+                    shared = True
+                    u, v = q - p, t - s
+                    if u @ v > cos_limit * np.sqrt(u @ u) * np.sqrt(v @ v):
+                        return True
+                    break
+            if shared:
+                break
+        if not shared and segment_distance(a, b, c, d) < limit:
+            return True
+    return False

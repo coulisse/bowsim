@@ -134,3 +134,49 @@ def test_radials_are_raised_and_reported(project):
 def test_source_without_return_path_is_rejected():
     project = Project(project_meta=ProjectMeta(name="x"), antenna=templates.build("efhw", (0, 0, 15)))
     assert any(i.code == "no_return" for i in check_project(project, 14.1, "balanced"))
+
+
+def _reference_collides(a, b, radius, taken, factor=3.0):
+    """The plain Python test the compiled one replaces."""
+    import numpy as np
+
+    from bowsim.core_em.geometry import segment_distance
+
+    for c, d, other in taken:
+        limit = factor * max(radius, other)
+        if np.any(np.minimum(a, b) > np.maximum(c, d) + limit) or np.any(np.minimum(c, d) > np.maximum(a, b) + limit):
+            continue
+        shared = [(p, q, s, t) for p, q in ((a, b), (b, a)) for s, t in ((c, d), (d, c)) if np.allclose(p, s, atol=2e-3)]
+        if shared:
+            p, q, s, t = shared[0]
+            if (q - p) @ (t - s) > np.cos(np.radians(15)) * np.linalg.norm(q - p) * np.linalg.norm(t - s):
+                return True
+        elif segment_distance(a, b, c, d) < limit:
+            return True
+    return False
+
+
+def test_the_compiled_edge_collision_test_agrees_with_the_python_one():
+    import numpy as np
+
+    from bowsim.core_em.mesher import _collides, _Edges
+
+    rng = np.random.default_rng(3)
+    grid = rng.integers(0, 6, size=(60, 2, 3)).astype(float) * 0.5  # points on a grid, so that edges meet at nodes
+    taken = _Edges()
+    plain = []
+    for c, d in grid[:40]:
+        if np.allclose(c, d):
+            continue
+        taken.append((c, d, 0.02))
+        plain.append((c, d, 0.02))
+    checked = hits = 0
+    for a, b in grid[40:]:
+        if np.allclose(a, b):
+            continue
+        for factor in (1.0, 3.0):
+            expected = _reference_collides(a, b, 0.02, plain, factor)
+            assert _collides(a, b, 0.02, taken, factor) == expected
+            checked += 1
+            hits += expected
+    assert checked > 20 and 0 < hits < checked  # both outcomes were exercised
