@@ -3,18 +3,30 @@
 from __future__ import annotations
 
 import itertools
-from math import sqrt
+from math import pi, sqrt
 
 import numpy as np
 
 from bowsim.advisor.placement import roof_height, support_error
 from bowsim.advisor.search import FAMILIES, Candidate
 from bowsim.antenna.mechanics import cut_length
-from bowsim.schema.models import Project
+from bowsim.schema.models import LumpedLoad, Project
+
+
+def describe(load: LumpedLoad) -> str:
+    if load.type == "coil":
+        return f"{load.l_uh:g} uH, Q {load.q_factor:g}"
+    if load.type == "capacitor":
+        return f"{load.c_pf:g} pF, Q {load.q_factor:g}"
+    if load.type == "trap":
+        f = 1e3 / (2 * pi * sqrt(load.l_uh * load.c_pf))  # L in uH and C in pF give MHz
+        return f"{load.l_uh:g} uH in parallel with {load.c_pf:g} pF, Q {load.q_factor:g}, resonant at {f:.2f} MHz"
+    return f"{load.r_ohm:g} ohm"
 
 
 def build_sheet(project: Project, c: Candidate) -> str:
     a = c.antenna
+    tx = project.rf_station.tx_power_w
     nodes = {n.id: np.array(n.xyz, float) for n in a.nodes}
     lines = [f"{FAMILIES[c.family]}  (score {c.score:.1f})", "",
              "Positions are in metres East and North of the station point, height above ground.", ""]
@@ -27,6 +39,17 @@ def build_sheet(project: Project, c: Candidate) -> str:
     for w in a.conductors:
         lines.append(f"  {w.id}: {cut_length(w, nodes[w.from_], nodes[w.to]):.2f} m from {w.from_} to {w.to}, "
                      f"{w.diameter_mm:g} mm {w.material}")
+    if a.lumped_loads:
+        lines += ["", "Components (the Q is an assumption set in the Advisor: use the figure of your parts):"]
+        for load in a.lumped_loads:
+            values = describe(load)
+            lines.append(f"  {load.id} on {load.conductor_id} at {100 * load.position_norm:.0f} % of its length "
+                         f"({load.type}): {values}")
+            worst = [(b.band, b.stress[f"load:{load.id}"]) for b in c.bands if f"load:{load.id}" in b.stress]
+            if worst:
+                band, st = max(worst, key=lambda w: w[1]["voltage_v"])
+                lines.append(f"      at {tx:g} W, worst on {band} m: {st['voltage_v']:.0f} V, {st['current_a']:.2f} A, "
+                             f"{st['power_w']:.1f} W dissipated")
     transformer = a.feed.transformer
     cable = sum(float(np.linalg.norm(np.subtract(q, p))) for p, q in itertools.pairwise(c.coax.path_xyz))
     lines += ["", f"Feed: {'no transformer' if transformer.type == 'none' else f'{transformer.ratio:g}:1 {transformer.type}'}",
@@ -41,7 +64,7 @@ def build_sheet(project: Project, c: Candidate) -> str:
         lines += ["", f"WARNING: strong current on the outside of the coax on {', '.join(noisy)}. The cable is part of",
                   "the antenna there: SWR and pattern depend on its route, and RF can come back into the shack.",
                   "Add a common-mode choke and simulate again before trusting these figures."]
-    lines += ["", "Limits: band centres only; transformer and unun losses are not modelled; no choke, coils or traps;",
+    lines += ["", "Limits: band centres only; transformer and unun losses are not modelled; no choke;",
               "mechanical loads on supports are not checked. Verify the chosen antenna with a full simulation.",
               *[f"Warning: {w}" for w in c.warnings]]
     return "\n".join(lines)

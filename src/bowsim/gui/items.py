@@ -115,8 +115,9 @@ def items(project: Project) -> list[Item]:
         out.append(Item(("load", load.id), [_on(project, load.conductor_id, load.position_norm)], label=load.id))
     for i, s in enumerate(antenna.sources):
         out.append(Item(("source", i), [_on(project, s.at.conductor_id, s.at.position_norm)], label="source"))
-    out.append(Item(("feed", 0), [_on(project, antenna.feed.conductor_id, antenna.feed.position_norm)],
-                    label="feed"))
+    if antenna.conductors:
+        out.append(Item(("feed", 0), [_on(project, antenna.feed.conductor_id, antenna.feed.position_norm)],
+                        label="feed"))
     for n in antenna.nodes:
         out.append(Item(("node", n.id), [_p(*n.xyz)], label=n.id))
     return out
@@ -420,7 +421,7 @@ def add_wire(project: Project, ends) -> tuple:
 def add_load(project: Project, kind: str, conductor_id: str, position: float) -> tuple:
     name = next_id(f"{kind}_", [l.id for l in project.antenna.lumped_loads])
     values = {"coil": {"l_uh": 30.0, "q_factor": 200.0}, "trap": {"l_uh": 8.0, "q_factor": 200.0, "c_pf": 60.0},
-              "resistor": {"r_ohm": 450.0}}[kind]
+              "capacitor": {"c_pf": 100.0, "q_factor": 200.0}, "resistor": {"r_ohm": 450.0}}[kind]
     project.antenna.lumped_loads.append(LumpedLoad(id=name, type=kind, conductor_id=conductor_id,
                                                    position_norm=round(position, 3), **values))
     return ("load", name)

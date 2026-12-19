@@ -103,7 +103,7 @@ def obstruction_error(project: Project, points: np.ndarray) -> float:
     return error
 
 
-VERTICALS = ("vertical_radials", "ground_plane")
+VERTICALS = ("vertical_radials", "ground_plane", "hat_vertical", "trap_vertical", "loaded_vertical")
 MAST_NODE = {"directional": "driven_c", "moxon": "driven_c", "hexbeam": "driven_c", "cobweb": "feed",
              "vertical_dipole": "feed"}
 
@@ -117,8 +117,10 @@ def supported_nodes(antenna: Antenna, nodes: set[str]) -> set[str]:
         return {"feed"}
     if antenna.family == "sloper":
         return {"a"}
+    if antenna.family == "hat_dipole":  # the hat wires hang from the ends of the arms
+        return {n for n in nodes if not n.startswith("hat")}
     if antenna.family in VERTICALS:
-        return {n for n in nodes if not (n.startswith("r") or n == "top")}
+        return {n for n in nodes if not (n.startswith(("r", "hat")) or n == "top")}
     return nodes
 
 
@@ -134,8 +136,9 @@ def violation(project: Project, antenna: Antenna, min_height_m: float) -> float:
     total = sum(support_error(project, nodes[n]) for n in supported)
     if total > 0:
         return float(total + UNSUPPORTED)
-    if vertical:  # the radiator stands on the feed mast, which must be in a zone up to the feed
-        total += boundary_error(project, nodes["top"][None, :])
+    if "top" in nodes and (vertical or antenna.family == "vertical_dipole"):
+        # the radiator stands on the feed mast: its top must be inside the property and not above the allowed height
+        total += boundary_error(project, nodes["top"][None, :]) + support_error(project, nodes["top"])
     lowest = 0.5 if vertical else min_height_m
     for c in antenna.conductors:
         length = float(np.linalg.norm(nodes[c.to] - nodes[c.from_]))

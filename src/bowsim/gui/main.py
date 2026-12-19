@@ -89,6 +89,7 @@ TOOLS = [  # id, menu text, hint
     ("feed", "Feedpoint", "Click on a conductor"),
     ("coil", "Coil", "Click on a conductor"),
     ("trap", "Trap", "Click on a conductor"),
+    ("capacitor", "Capacitor", "Click on a conductor"),
     ("resistor", "Resistor", "Click on a conductor"),
     ("source", "Extra source", "Click on a conductor"),
     ("stub", "Stub", "Click on a conductor"),
@@ -100,7 +101,7 @@ TOOL_KIND = {  # the kind of object a tool creates: its colour is the one of the
     "building": "building", "pv": "pv", "downpipe": "downpipe", "fence": "feature", "pool": "feature",
     "earthwork": "earthwork", "tree": "obstacle", "pole": "obstacle", "overhead_line": "obstacle", "box": "box", "anchor": "anchor",
     "zone": "zone", "boundary": "boundary", "shack": "shack", "cable": "cable", "choke": "choke",
-    "radial": "radial", "wire": "conductor", "feed": "feed", "coil": "load", "trap": "load", "resistor": "load",
+    "radial": "radial", "wire": "conductor", "feed": "feed", "coil": "load", "trap": "load", "capacitor": "load", "resistor": "load",
     "source": "source"}
 
 TOOL_GROUPS = [  # palette and Draw menu: title, tool ids
@@ -110,7 +111,7 @@ TOOL_GROUPS = [  # palette and Draw menu: title, tool ids
     ("Surroundings", ["earthwork", "tree", "pole", "overhead_line", "box"]),
     ("Where the antenna may go", ["anchor", "zone", "boundary"]),
     ("Feed line", ["cable", "choke", "radial"]),
-    ("Antenna", ["wire", "feed", "coil", "trap", "resistor", "source", "stub"]),
+    ("Antenna", ["wire", "feed", "coil", "trap", "capacitor", "resistor", "source", "stub"]),
 ]
 
 DOWNPIPE_REACH_M = 4.0  # a click farther than this from every wall is not a downpipe
@@ -628,7 +629,7 @@ class MainWindow(Workspaces, QMainWindow):
             self._edit_and_select(lambda p: scene.add_radial(p, xyz))
         elif tool == "downpipe":
             self._place_downpipe(xyz)
-        elif tool in ("feed", "coil", "trap", "resistor", "source", "stub", "choke"):
+        elif tool in ("feed", "coil", "trap", "capacitor", "resistor", "source", "stub", "choke"):
             self._place_on_wire(canvas, tool, point, pos)
         else:  # multi-click tools
             canvas.points.append(np.array(xyz))

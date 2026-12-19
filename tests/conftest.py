@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 
+# Never open windows on the real desktop; xvfb-run or QT_QPA_PLATFORM can still override this.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 from bowsim.schema.models import load_project
 
 EXAMPLE = Path(__file__).parents[1] / "examples" / "efhw_station.json"

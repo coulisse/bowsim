@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+### Changed
+- A new project starts without an antenna (insert a template or draw one); the Find antennas window fits small
+  screens, with its settings scrolling.
+
 ### Added
+- Select all / clear all for the bands and the antenna types in the Find antennas window.
 - M1: project files, antenna templates, wire-grid model, NEC-2 front end, RF chain, command line.
 - M2: graphical application.
 - Station position by Maidenhead locator.
@@ -25,12 +30,17 @@
 - Separate stations and antenna folders; antenna files name their station instead of copying it.
 - Python pinned to 3.12.
 - The Advisor table fills as designs pass the detailed check, family by family, without waiting for the whole search.
+- Advisor designs with components: trap dipole, coil-loaded dipole, dipole with coils and hats, dipole with series
+  capacitors, coil-loaded end-fed and vertical with top hat and coil, trap vertical and coil-loaded vertical; component Q is configurable, the build sheet
+  lists the parts with their voltage, current and power. New `capacitor` load type and editor tool.
 - The Advisor shows how many of the designs tried so far could work (fit the site and have a usable band).
 
 - Antenna templates: V dipole, vertical dipole, sloper, G5RV, ground plane, quad loop, delta loop with 1-3 elements, Moxon
   (Cebik's equations), hex beam, cobweb and Beverage; the Advisor tries the simple ones.
 
 ### Fixed
+- The Advisor let verticals (ground plane, vertical with radials, top hat) stand taller than the height allowed in the
+  antenna area; the top of the radiator is now checked too.
 - A pole standing at the end of a fence (or inside a wall grid) made NEC reject the model and the Advisor stop; the grid now
   opens around the pole and the results say so.
 - Two objects of the station that overlap (e.g. a fence post and a pole on the same line) made NEC reject every design in the

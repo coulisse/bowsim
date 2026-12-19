@@ -16,7 +16,7 @@ from bowsim.schema.models import Project
 from bowsim.schema.station import Library, Station
 
 STATION_TOOLS = {"earthwork", "origin", "zone", "boundary", "building", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
-ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "resistor", "source", "stub", "choke", "radial"}
+ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "capacitor", "resistor", "source", "stub", "choke", "radial"}
 STATION_LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "station")
 ANTENNA_LAYERS = ("antenna", "cable")
 

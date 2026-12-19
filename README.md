@@ -32,10 +32,10 @@ Implemented (M1, subject to the status above):
 - JSON project files with schema version and migration.
 - Station position as latitude and longitude, or as a Maidenhead locator (4, 6 or 8 characters).
 - Cable, ground, material, band and preset catalogues with sources.
-- Twenty antenna templates (`Antenna > Insert template`); wire sag, cut length and anchor loads:
+- Twenty-eight antenna templates (`Antenna > Insert template`); wire sag, cut length and anchor loads:
   dipole, V (`dipole_v`), inverted V, vertical dipole, sloper, fan dipole, G5RV, end-fed half wave, off-centre fed,
   random wire, delta loop and quad loop (1 to 3 elements), horizontal loop, vertical with radials, ground plane,
-  2-3 element beam, Moxon, hex beam, cobweb, Beverage.
+  2-3 element beam, Moxon, hex beam, cobweb, Beverage; and eight with components (see below).
   - The Moxon dimensions come from L. B. Cebik's regression equations (`templates.moxon_dimensions`, valid for wires
     of 1e-5 to 1e-2 wavelengths), checked against his modelled table and with NEC (R 40-70 ohm, F/B above 10 dB).
   - The G5RV carries its ladder line as the feed's matching line (lossless in the model).
@@ -47,6 +47,18 @@ Implemented (M1, subject to the status above):
   - The Antenna Advisor tries dipole, V dipole, inverted V, sloper, fan dipole, G5RV, EFHW, off-centre fed, random
     wire, delta loop, horizontal loop, vertical with radials, ground plane and the 2-3 element beam; the other
     templates are for the editor.
+  - **Designs with components** (`trap_dipole`, `loaded_dipole`, `hat_dipole`, `cap_dipole`, `loaded_efhw`,
+    `hat_vertical`, `trap_vertical`, `loaded_vertical`): traps, loading coils, series capacitors and capacitive hats, modelled as NEC lumped loads
+    (coil `R + jwL` with R = wL/Q; capacitor `1/(jwC)` with a series R = X/Q; trap = coil in parallel with C,
+    specification 3.4). A trap is given by its L and resonant frequency, and C follows from f = 1/(2 pi sqrt(LC)).
+    The Advisor searches positions, inductances, capacitances and lengths freely (the values are not rounded to
+    standard series). The Q is not searched: it is set in the Advisor window (defaults 150 for coils and traps and
+    200 for capacitors, typical figures for air-core coils and mica or ceramic capacitors, not measurements) and is
+    printed in the build sheet with the voltage, current and dissipated power of each component at the TX power.
+    The loss of a trap or coil in a high-voltage place, such as the end of a wire, is large and shows up in the
+    radiated percentage. **Simplified**: the parasitic capacitance and the size of a real coil are not modelled, and
+    a component is placed in one wire segment. The option "Also try traps, loading coils, capacitors and hats"
+    switches these designs off to shorten the search. The `Capacitor` tool in the editor adds one to a wire.
 - Wire-grid meshing of buildings, poles, overhead lines and trees; included/excluded object lists.
 - Coax shield, chokes, balun common-mode impedance, ground rod and raised radials.
 - Pre-simulation validation; NEC deck export and import.
@@ -239,7 +251,7 @@ to 6 dB times the cable-current weight for current on the coax shield.
 **Read the build sheet before building:** a low SWR can come from current on the outside of the coax, which
 makes the cable part of the antenna. The sheet shows it per band and warns.
 
-Not optimised: coils, traps, chokes and matching lines. Transformer losses are taken as zero. Mechanical loads
+Not optimised: chokes and matching lines (coils, traps, capacitors and hats are, in their own designs). Transformer losses are taken as zero. Mechanical loads
 are not checked. A support is assumed to be a mast anywhere in an area.
 
 ## Command line
@@ -257,7 +269,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run on Python 3.12 with PyNEC 2.4.1: 226 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); with nec2++ 2.3.5 (commit 507341f) also installed: 229 passed, none skipped (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 273 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |

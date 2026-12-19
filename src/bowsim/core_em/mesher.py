@@ -117,7 +117,8 @@ def _antenna(model: WireModel, project: Project, seg: float, f_mhz: float, feed_
                     model.loads.append(Load(4, index, k, k, (z.real, z.imag, 0.0), f"load:{load.id}"))
                     placed.add(load.id)
     if feed_c is None:
-        raise ValueError("feed conductor not found")
+        raise ValueError("the antenna is empty: draw wires or use Antenna > Insert template"
+                         if not antenna.conductors else "feed conductor not found")
     return feed_c
 
 

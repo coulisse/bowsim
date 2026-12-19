@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -20,14 +21,16 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from bowsim.advisor.report import build_sheet
-from bowsim.advisor.search import EFFORT, FAMILIES, Outcome, StationError, families, rank, search, usable_bands
+from bowsim.advisor.search import EFFORT, FAMILIES, LOADED, Outcome, StationError, families, rank, search, usable_bands
 from bowsim.core_em.engine import Cancelled
 from bowsim.gui import items as scene
 from bowsim.schema.catalogues import BANDS
@@ -70,11 +73,19 @@ class AdvisorDialog(QDialog):
         self.outcome: Outcome | None = None
         self.project: Project | None = None  # the one the results belong to
         self.setWindowTitle("Find antennas")
-        self.resize(1100, 750)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1100, screen.width() - 40), min(750, screen.height() - 80))
         cfg = self.doc.project.advisor_config
         layout = QHBoxLayout(self)
         left = QVBoxLayout()
-        layout.addLayout(left)
+        panel = QWidget()  # the settings scroll when the screen is too small for them
+        panel.setLayout(left)
+        scroll = QScrollArea()
+        scroll.setWidget(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(scroll)
 
         bands = QGroupBox("Bands (priority counts double)")
         grid = QGridLayout(bands)
@@ -86,6 +97,8 @@ class AdvisorDialog(QDialog):
             grid.addWidget(use, i, 0)
             grid.addWidget(first, i, 1)
             self.bands[band] = (use, first)
+        grid.addLayout(self._all_none(lambda on: [use.setChecked(on) for use, _ in self.bands.values()]),
+                       len(BANDS), 0, 1, 2)
         left.addWidget(bands)
 
         form = QFormLayout()
@@ -114,6 +127,19 @@ class AdvisorDialog(QDialog):
             self.effort.addItem(EFFORT_TEXT[key], key)
         self.effort.setCurrentIndex(self.effort.findData(cfg.effort))
         form.addRow("Search", self.effort)
+        self.components = QCheckBox("Also try traps, loading coils, capacitors and hats")
+        self.components.setChecked(cfg.components)
+        self.components.setToolTip("Adds designs with components to the search. Longer search; lengths, inductances "
+                                   "and capacitances are optimised and may be any value.")
+        form.addRow(self.components)
+        self.q: dict[str, QDoubleSpinBox] = {}
+        for key, text in (("coil_q", "Coil Q"), ("trap_q", "Trap Q"), ("capacitor_q", "Capacitor Q")):
+            box = self.q[key] = QDoubleSpinBox()
+            box.setRange(10, 2000)
+            box.setDecimals(0)
+            box.setValue(getattr(cfg, key))
+            box.setToolTip("Typical unloaded Q of the part; change it to the figure of the parts you will use")
+            form.addRow(text, box)
         left.addLayout(form)
 
         kinds = QGroupBox("Antenna types")
@@ -124,8 +150,10 @@ class AdvisorDialog(QDialog):
             box = self.families[key] = QCheckBox(name)
             box.setChecked(key in chosen)
             column.addWidget(box)
+        column.addLayout(self._all_none(lambda on: [box.setChecked(on) for box in self.families.values()]))
         left.addWidget(kinds)
         left.addStretch(1)
+        scroll.setMinimumWidth(panel.sizeHint().width() + 24)
 
         right = QVBoxLayout()
         layout.addLayout(right, 1)
@@ -174,6 +202,15 @@ class AdvisorDialog(QDialog):
     def _dx_text(self, value: int) -> None:
         self.dx_label.setText(f"DX {value} % / NVIS {100 - value} %")
 
+    @staticmethod
+    def _all_none(apply) -> QHBoxLayout:
+        row = QHBoxLayout()
+        for text, on in (("Select all", True), ("Clear all", False)):
+            button = QPushButton(text)
+            button.clicked.connect(lambda _=False, on=on: apply(on))
+            row.addWidget(button)
+        return row
+
     def request(self) -> bool:
         """Store the choices in the project. False if they are not valid."""
         try:
@@ -181,7 +218,8 @@ class AdvisorDialog(QDialog):
         except ValueError:
             self.status.setText("DX azimuths must be numbers in degrees, separated by commas")
             return False
-        chosen = [k for k, box in self.families.items() if box.isChecked()]
+        chosen = [k for k, box in self.families.items()
+                  if box.isChecked() and (self.components.isChecked() or k not in LOADED)]
         bands = [b for b, (use, _) in self.bands.items() if use.isChecked()]
         if not chosen or not bands:
             self.status.setText("Choose at least one band and one antenna type")
@@ -189,7 +227,8 @@ class AdvisorDialog(QDialog):
         values = {"target_bands_m": bands, "priority_bands": [b for b in bands if self.bands[b][1].isChecked()],
                   "family_priorities": chosen, "mode_weights": {"dx": self.dx.value(), "nvis": 100 - self.dx.value()},
                   "dx_azimuths_deg": azimuths, "max_swr": self.max_swr.value(),
-                  "min_wire_height_m": self.min_height.value(), "effort": self.effort.currentData()}
+                  "min_wire_height_m": self.min_height.value(), "effort": self.effort.currentData(),
+                  "components": self.components.isChecked(), **{k: box.value() for k, box in self.q.items()}}
         return self.doc.edit(lambda p: setattr(p, "advisor_config", p.advisor_config.model_copy(update=values)))
 
     def start(self, workers: int | None = None) -> None:

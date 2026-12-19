@@ -5,6 +5,7 @@ import pytest
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtWidgets import QMessageBox
 
+from bowsim.antenna import templates
 from bowsim.gui import environment
 from bowsim.gui.document import Document, new_project
 from bowsim.gui.main import MainWindow
@@ -54,6 +55,7 @@ def test_station_round_trip_and_library(tmp_path, project):
 
 def test_applying_a_station_moves_the_cable_start_and_antenna_ends():
     project = new_project()
+    project.antenna = templates.build("dipole", (0.0, 0.0, 10.0))
     project.rf_station.coax = Coax(path_xyz=[(0, 0, 1), (0, 0, 9)])
     station = Station.from_project(project, "s")
     from bowsim.schema.models import Anchor

@@ -319,6 +319,102 @@ def _yagi(o, p):
     return _antenna("directional", points, wires, "driven_a", tension=None, diameter=20.0, material="aluminium")
 
 
+# --- designs with components ----------------------------------------------------
+# Components are lumped loads (core_em/loads.py) on a wire, placed at a fraction of its length.
+
+def trap_capacitance_pf(l_uh: float, f_mhz: float) -> float:
+    """C that makes a trap of inductance L parallel-resonant at f: f = 1 / (2 pi sqrt(L C)) (Thomson)."""
+    w = 2 * np.pi * f_mhz * 1e6
+    return 1e12 / (w * w * l_uh * 1e-6)
+
+
+def _loaded_arms(family, o, p, half, loads, extra_points=None, extra_wires=None, ratio=1.0, **kwargs):
+    """A dipole whose two arms each carry the loads ``loads(arm_id)``."""
+    u = _dir(p["azimuth_deg"])
+    points = {"feed": o, "a": o + half * u, "b": o - half * u, **(extra_points or {})}
+    wires = [("left", "feed", "b"), ("right", "feed", "a"), *(extra_wires or [])]
+    return _antenna(family, points, wires, "right", loads=[x for arm in ("left", "right") for x in loads(arm)],
+                    ratio=ratio, **kwargs)
+
+
+def _trap_dipole(o, p):
+    c = trap_capacitance_pf(p["l_uh"], p["f_trap_mhz"])
+    along = p["inner_m"] / (p["inner_m"] + p["outer_m"])
+    return _loaded_arms("trap_dipole", o, p, p["inner_m"] + p["outer_m"], lambda arm: [LumpedLoad(
+        id=f"trap_{arm}", type="trap", conductor_id=arm, position_norm=round(along, 4), l_uh=p["l_uh"],
+        q_factor=p["q_factor"], c_pf=round(c, 2))])
+
+
+def _loaded_dipole(o, p):
+    return _loaded_arms("loaded_dipole", o, p, p["length_m"] / 2, lambda arm: [LumpedLoad(
+        id=f"coil_{arm}", type="coil", conductor_id=arm, position_norm=p["coil_pos"], l_uh=p["l_uh"],
+        q_factor=p["q_factor"])])
+
+
+def _cap_dipole(o, p):
+    return _loaded_arms("cap_dipole", o, p, p["length_m"] / 2, lambda arm: [LumpedLoad(
+        id=f"capacitor_{arm}", type="capacitor", conductor_id=arm, position_norm=p["cap_pos"], c_pf=p["c_pf"],
+        q_factor=p["q_factor"])])
+
+
+def _hat_dipole(o, p):
+    """A shortened dipole: each end carries a capacitive hat of two crossed wires, and each arm a coil."""
+    half = p["length_m"] / 2
+    u, across = _dir(p["azimuth_deg"]), _dir(p["azimuth_deg"] + 90)
+    points, wires = {}, []
+    for end, sign in (("a", 1), ("b", -1)):
+        tip = o + sign * half * u
+        for k, side in enumerate((1, -1), 1):
+            points[f"hat_{end}{k}"] = tip + side * p["hat_m"] * across
+            wires.append((f"hat_{end}{k}", end, f"hat_{end}{k}"))
+    return _loaded_arms("hat_dipole", o, p, half, lambda arm: [LumpedLoad(
+        id=f"coil_{arm}", type="coil", conductor_id=arm, position_norm=p["coil_pos"], l_uh=p["l_uh"],
+        q_factor=p["q_factor"])], points, wires)
+
+
+def _loaded_efhw(o, p):
+    points = {"feed": o, "end": o + p["length_m"] * _dir(p["azimuth_deg"], p["droop_deg"])}
+    coil = LumpedLoad(id="coil_1", type="coil", conductor_id="w1", position_norm=p["coil_pos"], l_uh=p["l_uh"],
+                      q_factor=p["q_factor"])
+    return _antenna("loaded_efhw", points, [("w1", "feed", "end")], "w1", ratio=p["ratio"], loads=[coil])
+
+
+def _vertical_with(family, o, p, height, loads):
+    base = _vertical(o, {**p, "height_m": height}, family)
+    return base.model_copy(update={"lumped_loads": loads})
+
+
+def _trap_vertical(o, p):
+    """A vertical whose radiator carries a trap, so that it is shorter on the higher band (like a W3DZZ stood up)."""
+    c = trap_capacitance_pf(p["l_uh"], p["f_trap_mhz"])
+    height = p["inner_m"] + p["outer_m"]
+    trap = LumpedLoad(id="trap_1", type="trap", conductor_id="radiator", position_norm=round(p["inner_m"] / height, 4),
+                      l_uh=p["l_uh"], q_factor=p["q_factor"], c_pf=round(c, 2))
+    return _vertical_with("trap_vertical", o, p, height, [trap])
+
+
+def _loaded_vertical(o, p):
+    """A short vertical with a loading coil in the radiator."""
+    coil = LumpedLoad(id="coil_1", type="coil", conductor_id="radiator", position_norm=p["coil_pos"], l_uh=p["l_uh"],
+                      q_factor=p["q_factor"])
+    return _vertical_with("loaded_vertical", o, p, p["height_m"], [coil])
+
+
+def _hat_vertical(o, p):
+    """A short vertical with a top hat of four spokes, a loading coil in the radiator and radials."""
+    base = _vertical(o, p, "hat_vertical")
+    top = np.array(base.nodes[1].xyz)
+    nodes, conductors = list(base.nodes), list(base.conductors)
+    for i in range(4):
+        tip = top + p["hat_m"] * _dir(p["azimuth_deg"] + i * 90)
+        nodes.append(Node(id=f"hat{i + 1}", xyz=tuple(float(round(v, 4)) for v in tip)))
+        conductors.append(Conductor(id=f"hat{i + 1}", **{"from": "top"}, to=f"hat{i + 1}", diameter_mm=5.0,
+                                    material="aluminium"))
+    coil = LumpedLoad(id="coil_1", type="coil", conductor_id="radiator", position_norm=p["coil_pos"],
+                      l_uh=p["l_uh"], q_factor=p["q_factor"])
+    return base.model_copy(update={"nodes": nodes, "conductors": conductors, "lumped_loads": [coil]})
+
+
 _AZ = Param(90.0, 0.0, 360.0, "deg")
 
 
@@ -357,6 +453,25 @@ TEMPLATES: dict[str, Template] = {
            radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg")),
         _t("beverage", _beverage, length_m=(80.0, 20, 300, "m"), termination_ohm=(500, 100, 1000, "ohm"),
            ratio=(9, 1, 16, ":1")),
+        _t("trap_dipole", _trap_dipole, inner_m=(4.8, 1.5, 40, "m"), outer_m=(3.2, 0.3, 30, "m"),
+           l_uh=(10, 1, 100, "uH"), f_trap_mhz=(7.1, 1.8, 30, "MHz"), q_factor=(150, 10, 1000, "")),
+        _t("loaded_dipole", _loaded_dipole, length_m=(20.0, 3, 160, "m"), coil_pos=(0.6, 0.15, 0.9, ""),
+           l_uh=(30, 1, 300, "uH"), q_factor=(150, 10, 1000, "")),
+        _t("hat_dipole", _hat_dipole, length_m=(10.0, 3, 80, "m"), hat_m=(1.0, 0.3, 4, "m"),
+           coil_pos=(0.6, 0.15, 0.9, ""), l_uh=(20, 1, 300, "uH"), q_factor=(150, 10, 1000, "")),
+        _t("cap_dipole", _cap_dipole, length_m=(24.0, 3, 160, "m"), cap_pos=(0.5, 0.15, 0.9, ""),
+           c_pf=(200, 10, 2000, "pF"), q_factor=(200, 10, 1000, "")),
+        _t("loaded_efhw", _loaded_efhw, length_m=(12.0, 4, 90, "m"), droop_deg=(10, -60, 60, "deg"),
+           ratio=(49, 16, 81, ":1"), coil_pos=(0.5, 0.15, 0.9, ""), l_uh=(30, 1, 300, "uH"), q_factor=(150, 10, 1000, "")),
+        _t("trap_vertical", _trap_vertical, inner_m=(3.5, 1.0, 15, "m"), outer_m=(2.5, 0.3, 12, "m"),
+           l_uh=(10, 1, 100, "uH"), f_trap_mhz=(14.2, 1.8, 30, "MHz"), radials=(4, 2, 16, ""),
+           radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg"), q_factor=(150, 10, 1000, "")),
+        _t("loaded_vertical", _loaded_vertical, height_m=(5.0, 1, 15, "m"), coil_pos=(0.4, 0.15, 0.9, ""),
+           l_uh=(20, 1, 300, "uH"), radials=(4, 2, 16, ""),
+           radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg"), q_factor=(150, 10, 1000, "")),
+        _t("hat_vertical", _hat_vertical, height_m=(4.0, 1, 15, "m"), hat_m=(1.5, 0.3, 5, "m"),
+           coil_pos=(0.5, 0.15, 0.9, ""), l_uh=(20, 1, 300, "uH"), radials=(4, 2, 16, ""),
+           radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg"), q_factor=(150, 10, 1000, "")),
         _t("horizontal_loop", _horizontal_loop, perimeter_m=(42.5, 8, 170, "m")),
         _t("vertical_radials", _vertical, height_m=(5.1, 1, 30, "m"), radials=(4, 2, 16, ""),
            radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(0, 0, 60, "deg")),

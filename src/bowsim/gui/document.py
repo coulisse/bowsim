@@ -6,8 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal
 
-from bowsim.antenna import templates
-from bowsim.schema.models import Project, ProjectMeta, load_project
+from bowsim.schema.models import Antenna, Feed, Project, ProjectMeta, load_project
 from bowsim.schema.station import Station
 
 Ref = tuple[str, object]  # (kind, id or index)
@@ -17,7 +16,7 @@ LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "antenna", "cable", 
 
 def new_project() -> Project:
     return Project(project_meta=ProjectMeta(name="Untitled"),
-                   antenna=templates.build("dipole", (0.0, 0.0, 10.0)))
+                   antenna=Antenna(nodes=[], conductors=[], feed=Feed(conductor_id="")))
 
 
 def _confirm_edited_estimates(before: Project, after: Project) -> None:

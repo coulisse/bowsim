@@ -29,9 +29,17 @@ FAMILIES = {"dipole": "Dipole", "dipole_inv_v": "Inverted V", "fan_dipole": "Fan
             "ocf_windom": "Off-centre fed (Windom)", "random_wire": "Random wire with unun",
             "delta_loop": "Delta loop", "horizontal_loop": "Horizontal loop",
             "vertical_radials": "Vertical with radials", "directional": "2-3 element beam",
-            "dipole_v": "V dipole", "sloper": "Sloper", "g5rv": "G5RV", "ground_plane": "Ground plane"}
+            "dipole_v": "V dipole", "sloper": "Sloper", "g5rv": "G5RV", "ground_plane": "Ground plane",
+            "trap_dipole": "Trap dipole", "loaded_dipole": "Coil-loaded dipole", "hat_dipole": "Dipole with coils and hats",
+            "cap_dipole": "Dipole with series capacitors", "loaded_efhw": "Coil-loaded end-fed",
+            "hat_vertical": "Vertical with top hat and coil", "trap_vertical": "Trap vertical",
+            "loaded_vertical": "Coil-loaded vertical"}
+# Designs with components, and the setting that gives the Q of the component they use.
+LOADED = {"trap_dipole": "trap_q", "loaded_dipole": "coil_q", "hat_dipole": "coil_q", "cap_dipole": "capacitor_q",
+          "loaded_efhw": "coil_q", "hat_vertical": "coil_q", "trap_vertical": "trap_q",
+          "loaded_vertical": "coil_q"}
 EFFORT = {"quick": (10, 4), "normal": (20, 9), "thorough": (30, 19)}  # candidates per generation, generations
-RATIOS = {"efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
+RATIOS = {"efhw": (49.0, 64.0), "loaded_efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
 SEARCH_PRESET, CHECK_PRESET = "draft", "balanced"
 INFEASIBLE = 1000.0
 
@@ -46,6 +54,7 @@ class BandScore:
     efficiency: float
     common_mode_a: float
     score: float
+    stress: dict[str, dict[str, float]] = field(default_factory=dict)  # per component, at TX power
 
 
 @dataclass
@@ -67,7 +76,8 @@ class Outcome:
 
 
 def families(project: Project) -> list[str]:
-    return [f for f in (project.advisor_config.family_priorities or FAMILIES) if f in FAMILIES]
+    cfg = project.advisor_config
+    return [f for f in (cfg.family_priorities or FAMILIES) if f in FAMILIES and (cfg.components or f not in LOADED)]
 
 
 def band_weights(project: Project) -> dict[int, float]:
@@ -106,7 +116,7 @@ def bounds(project: Project, family: str) -> list[tuple[float, float]]:
     sites = len([a for a in project.constraints.anchors if a.allow_feedpoint])
     return [(float(low[0]), float(high[0])), (float(low[1]), float(high[1])), (bottom, max(top, bottom + 0.1)),
             (-float(max(sites, 1)), float(sites))] \
-        + [(p.low, p.high) for p in templates.TEMPLATES[family].params.values()]
+        + [(p.low, p.high) for name, p in templates.TEMPLATES[family].params.items() if name != "q_factor"]
 
 
 def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, float], Antenna]:
@@ -115,7 +125,10 @@ def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, floa
     if anchors and x[3] >= 0:  # the feedpoint hangs from an anchor
         a = anchors[min(int(x[3]), len(anchors) - 1)]
         position = np.array([a.xyz[0], a.xyz[1], min(position[2], a.xyz[2] + a.max_mast_add_m)])
-    values = dict(zip(templates.TEMPLATES[family].params, (float(v) for v in x[4:]), strict=True))
+    searched = [name for name in templates.TEMPLATES[family].params if name != "q_factor"]
+    values = dict(zip(searched, (float(v) for v in x[4:]), strict=True))
+    if family in LOADED:  # the Q of a component is an assumption of the user, not something to optimise
+        values["q_factor"] = getattr(project.advisor_config, LOADED[family])
     for name in ("radials", "elements", "rings"):
         if name in values:
             values[name] = float(round(values[name]))
@@ -176,7 +189,8 @@ def band_score(project: Project, band: int, f_mhz: float, s: Scenario) -> BandSc
         score -= 6.0 * max(0.0, log2(swr / cfg.max_swr))
     matched_current = sqrt(project.rf_station.tx_power_w / 50.0)
     score -= cfg.cmc_penalty_weight * 6.0 * min(s.max_common_mode_a / matched_current, 1.0)
-    return BandScore(band, f_mhz, swr, dx, nvis, s.efficiency, s.max_common_mode_a, float(score))
+    return BandScore(band, f_mhz, swr, dx, nvis, s.efficiency, s.max_common_mode_a, float(score),
+                     dict(s.component_stress))
 
 
 def total(project: Project, bands: list[BandScore]) -> float:

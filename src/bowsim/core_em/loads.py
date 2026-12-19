@@ -10,10 +10,14 @@ MU0 = 4e-7 * pi
 
 
 def load_impedance(load: LumpedLoad, f_mhz: float) -> complex:
-    """Specification 3.4. Coil: wL/Q + jwL. Trap: that impedance in parallel with 1/(jwC)."""
+    """Specification 3.4. Coil: wL/Q + jwL. Trap: that impedance in parallel with 1/(jwC).
+    Capacitor: 1/(jwC) plus a series resistance X/Q."""
     w = 2 * pi * f_mhz * 1e6
     if load.type == "resistor":
         return complex(load.r_ohm)
+    if load.type == "capacitor":  # series ESR from Q = X / R
+        xc = 1 / (w * load.c_pf * 1e-12)
+        return complex(xc / load.q_factor, -xc)
     xl = w * load.l_uh * 1e-6
     z = complex(xl / load.q_factor, xl)
     if load.type == "coil":

@@ -305,7 +305,7 @@ class Feed(Model):
 
 class LumpedLoad(Model):
     id: str
-    type: Literal["coil", "trap", "resistor"]
+    type: Literal["coil", "trap", "capacitor", "resistor"]
     conductor_id: str
     position_norm: float = Field(ge=0, le=1)
     l_uh: float | None = Field(None, gt=0)
@@ -315,7 +315,8 @@ class LumpedLoad(Model):
 
     @model_validator(mode="after")
     def _values(self) -> LumpedLoad:
-        needed = {"coil": ("l_uh", "q_factor"), "trap": ("l_uh", "q_factor", "c_pf"), "resistor": ("r_ohm",)}
+        needed = {"coil": ("l_uh", "q_factor"), "trap": ("l_uh", "q_factor", "c_pf"),
+                  "capacitor": ("c_pf", "q_factor"), "resistor": ("r_ohm",)}
         missing = [k for k in needed[self.type] if getattr(self, k) is None]
         if missing:
             raise ValueError(f"{self.type} '{self.id}' is missing {', '.join(missing)}")
@@ -341,6 +342,8 @@ class Antenna(Model):
             for end in (c.from_, c.to):
                 if end not in nodes:
                     raise ValueError(f"conductor '{c.id}' references unknown node '{end}'")
+        if not self.conductors and not self.feed.conductor_id:
+            return self  # a new project has no antenna yet
         taps = [s.at for s in self.sources] + [t for l in self.lines for t in (l.start, l.end) if t]
         for ref in [self.feed.conductor_id, *(l.conductor_id for l in self.lumped_loads),
                     *(t.conductor_id for t in taps)]:
@@ -362,6 +365,10 @@ class AdvisorConfig(Model):
     max_swr: float = 3.0
     cmc_penalty_weight: float = 0.5
     seed: int = 42
+    components: bool = True  # also try designs with traps, loading coils, capacitors and capacitive hats
+    coil_q: float = Field(150.0, gt=0)  # unloaded Q assumed for loading coils
+    trap_q: float = Field(150.0, gt=0)
+    capacitor_q: float = Field(200.0, gt=0)
 
 
 class Project(Model):
