@@ -121,7 +121,7 @@ def test_new_wire_families_run():
 @pytest.mark.nec
 def test_advisor_places_the_new_simple_families():
     project = site(target_bands_m=[20], family_priorities=["dipole_v", "sloper", "g5rv", "ground_plane"],
-                   effort="quick")
+                   components=False, effort="quick")
     project.rf_station.atu.location = "shack"
     outcome = search.search(project, workers=1)
     assert {c.family for c in outcome.candidates} == {"dipole_v", "sloper", "g5rv", "ground_plane"}, outcome.rejected

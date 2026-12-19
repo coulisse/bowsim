@@ -103,7 +103,8 @@ def obstruction_error(project: Project, points: np.ndarray) -> float:
     return error
 
 
-VERTICALS = ("vertical_radials", "ground_plane", "hat_vertical", "trap_vertical", "loaded_vertical")
+VERTICALS = ("vertical_radials", "ground_plane", "hat_vertical", "trap_vertical", "loaded_vertical",
+             "multitrap_vertical")
 MAST_NODE = {"directional": "driven_c", "moxon": "driven_c", "hexbeam": "driven_c", "cobweb": "feed",
              "vertical_dipole": "feed"}
 

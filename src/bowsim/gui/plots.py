@@ -220,6 +220,7 @@ class PatternChart(Chart):
             left = self.figure.add_subplot(1, 2, 1, projection="polar")
             right = self.figure.add_subplot(1, 2, 2, projection="polar")
         difference = self.difference.isChecked()
+        unit = "difference in dB" if difference else "gain in dBi"
         self.rows = [["series", "cut", "angle_deg", "gain_db"]]
         notes, curves = [], []
         for name, r in chosen:
@@ -245,18 +246,25 @@ class PatternChart(Chart):
                 best = int(np.argmax(gain))
                 if not difference:
                     axis.plot(np.radians(angle[best]), gain[best], "o", color=line.get_color())
+                    axis.annotate(f"{gain[best]:.1f} dBi", (np.radians(angle[best]), max(gain[best], floor)),
+                                  xytext=(6, 6), textcoords="offset points", fontsize=8, color=line.get_color())
                     width = beamwidth(angle, gain, closed)
                     notes.append(f"{name}, {cut}: max {gain[best]:.1f} dBi at {angle[best]:.0f}°, "
                                  f"-3 dB width {'n/a' if width is None else f'{width:.0f}°'}")
         left.set_theta_zero_location("N")
         left.set_theta_direction(-1)
-        left.set_title(f"Azimuth cut at {elevation}° elevation", fontsize=10)
+        left.set_title(f"Azimuth cut at {elevation}° elevation, {unit}", fontsize=10)
         right.set_thetamin(0)
         right.set_thetamax(180)
-        right.set_title(f"Elevation cut, azimuth {azimuth}° / {(azimuth + 180) % 360}°", fontsize=10)
+        right.set_title(f"Elevation cut, azimuth {azimuth}° / {(azimuth + 180) % 360}°, {unit}", fontsize=10)
         ceiling = (top + 2) if not difference else max(top, 1) + 1
+        step = 5 if ceiling - floor > 12 else 2
+        rings = np.arange(np.ceil(floor / step) * step, ceiling + 1e-6, step)
         for axis in (left, right):
             axis.set_rlim(floor, ceiling)
+            axis.set_rticks(rings)  # the rings carry their level in dBi (dB for a difference)
+            axis.set_yticklabels([f"{v:g}" for v in rings], fontsize=7)
+            axis.set_rlabel_position(135 if axis is left else 90)
         if profiles:
             self._terrain_panels(profiles, current.full, azimuth, right, (floor, ceiling), section, skyline)
         if curves:

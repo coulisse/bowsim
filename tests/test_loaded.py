@@ -139,6 +139,12 @@ def test_the_dialog_saves_the_component_settings(qtbot):
     cfg = window.doc.project.advisor_config
     assert cfg.components is False and cfg.coil_q == 220
     assert not set(search.LOADED) & set(cfg.family_priorities)
+    assert not set(search.LOADED) & set(dialog.families)  # no list of them: the option covers all
+    dialog.components.setChecked(True)
+    for box in dialog.families.values():
+        box.setChecked(False)
+    assert dialog.request()  # the designs with components alone are a valid choice
+    assert set(search.LOADED) <= set(search.families(window.doc.project))
     window.doc.saved_revision = window.doc.revision
 
 
@@ -272,3 +278,88 @@ def test_a_cable_arriving_from_the_side_cures_the_gain_test_of_sloping_radials()
     under = average_gain(search.with_antenna(project, project.antenna, search.cable_to(project, feed)), 14.2, engine, "balanced")
     side = average_gain(search.with_antenna(project, project.antenna, search.route(project, values, feed)), 14.2, engine, "balanced")
     assert under > 1.1 and abs(side - 1) < abs(under - 1) - 0.05
+
+
+def test_a_multitrap_dipole_has_a_trap_per_section_on_each_arm():
+    from bowsim.core_em.loads import load_impedance
+
+    antenna = templates.build("multitrap_dipole", (0, 0, 10), traps=3, section_1_m=2.4, section_2_m=1.2,
+                              section_3_m=1.5, tail_m=2.0, l_uh=5.0, f_trap_1_mhz=28.4, f_trap_2_mhz=21.2,
+                              f_trap_3_mhz=14.2)
+    total = 2.4 + 1.2 + 1.5 + 2.0
+    for arm in ("left", "right"):
+        loads = sorted((x for x in antenna.lumped_loads if x.conductor_id == arm), key=lambda x: x.position_norm)
+        assert [round(x.position_norm * total, 2) for x in loads] == [2.4, 3.6, 5.1]  # the end of each section
+        for load, f in zip(loads, (28.4, 21.2, 14.2), strict=True):  # each one is a parallel resonance at its band
+            peak = abs(load_impedance(load, f))
+            assert peak > 10 * abs(load_impedance(load, f * 0.7)) and peak > 10 * abs(load_impedance(load, f * 1.4))
+    arm_length = max(np.linalg.norm(np.array(a.xyz) - np.array(antenna.nodes[0].xyz)) for a in antenna.nodes)
+    assert arm_length == pytest.approx(total, rel=1e-3)
+
+
+def test_the_number_of_traps_is_searched_as_a_whole_number():
+    project = site()
+    x = np.array([b[0] for b in search.bounds(project, "multitrap_dipole")])
+    names = ["azimuth_deg", *list(templates.TEMPLATES["multitrap_dipole"].params)[1:]]
+    x[4 + names.index("traps")] = 3.4
+    assert search.decode(project, "multitrap_dipole", x)[1]["traps"] == 3.0
+    x[4 + names.index("traps")] = 2.0
+    antenna = search.decode(project, "multitrap_dipole", x)[2]
+    assert len([load for load in antenna.lumped_loads if load.conductor_id == "left"]) == 2
+
+
+def test_a_multitrap_vertical_is_as_tall_as_its_sections():
+    antenna = templates.build("multitrap_vertical", (0, 0, 1), traps=2, section_1_m=2.0, section_2_m=1.5, tail_m=2.5)
+    top = max(n.xyz[2] for n in antenna.nodes)
+    assert top == pytest.approx(1 + 6.0, rel=1e-3) and len(antenna.lumped_loads) == 2
+
+
+def test_every_antenna_of_the_table_can_be_saved_with_its_sheet(qtbot, tmp_path):
+    from bowsim.advisor.search import Candidate, Outcome
+    from bowsim.gui.advisor import AdvisorDialog
+    from bowsim.gui.document import Document
+    from bowsim.gui.main import MainWindow
+    from bowsim.schema.models import Coax, load_project
+
+    window = MainWindow(Document(site()))
+    qtbot.addWidget(window)
+    dialog = AdvisorDialog(window)
+    qtbot.addWidget(dialog)
+    assert dialog.save_all(str(tmp_path)) == 0 and not dialog.save_all_button.isEnabled()
+    coax = Coax(path_xyz=[(0, 0, 1), (0, 0, 9)])
+    dialog.project = window.doc.project
+    dialog.outcome = Outcome([Candidate(f, {}, (0, 0, 9), templates.build(f, (0, 0, 9)), coax, 1.0, [])
+                              for f in ("dipole", "multitrap_dipole")], {})
+    dialog._fill()
+    assert dialog.save_all_button.isEnabled() and dialog.save_all(str(tmp_path)) == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["01_dipole.json", "01_dipole.txt", "02_multitrap_dipole.json",
+                                                          "02_multitrap_dipole.txt"]
+    saved = load_project(tmp_path / "02_multitrap_dipole.json")
+    assert saved.antenna.family == "multitrap_dipole" and saved.project_meta.name == "Multi-trap dipole 2"
+    assert "Wires" in (tmp_path / "01_dipole.txt").read_text()
+    window.doc.saved_revision = window.doc.revision
+
+
+def test_a_multitrap_search_starts_from_a_trap_and_a_quarter_wave_per_band():
+    project = site(target_bands_m=[20, 17, 15, 12, 10])
+    guess = search.trap_guess(project, "multitrap_dipole")
+    assert guess["traps"] == 4 and guess["f_trap_1_mhz"] == pytest.approx(28.85, abs=0.01)  # the highest band first
+    assert guess["section_1_m"] == pytest.approx(0.95 * 299.79 / 4 / 28.85, rel=0.01)  # a quarter wave there
+    assert guess["f_trap_4_mhz"] == pytest.approx(18.118, abs=0.01)
+    assert search.trap_guess(site(target_bands_m=[20, 10]), "multitrap_dipole") is None
+    assert search.trap_guess(project, "dipole") is None
+    start = np.array([[b[0] for b in search.bounds(project, "multitrap_dipole")]] * 6)
+    out = search.seeded(project, "multitrap_dipole", start)
+    names = list(templates.TEMPLATES["multitrap_dipole"].params)
+    assert out[0, 4 + names.index("traps")] == 4 and (out[:, :4] == start[:, :4]).all()
+    assert (out[0] != out[1]).any() and (out[5] == start[5]).all()  # some rows near the guess, the rest random
+
+
+@pytest.mark.parametrize("family", ["multitrap_dipole", "multitrap_vertical"])
+def test_a_multitrap_design_finds_a_start_that_fits_the_site(family):
+    project = site(target_bands_m=[20, 15, 10])
+    start = search.feasible_start(project, family, 10, np.random.default_rng(0))
+    assert start is not None
+    fitting = [x for x in start if search.violation(project, search.decode(project, family, x)[2],
+                                                    project.advisor_config.min_wire_height_m) == 0]
+    assert len(fitting) >= 3

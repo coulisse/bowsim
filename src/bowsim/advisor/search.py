@@ -17,6 +17,7 @@ from math import log2, sqrt
 import numpy as np
 from scipy.optimize import differential_evolution
 
+from bowsim.advisor import cable
 from bowsim.advisor.placement import VERTICALS, violation
 from bowsim.antenna import templates
 from bowsim.core_em.engine import Cancelled, EngineError, make_engine
@@ -32,12 +33,14 @@ FAMILIES = {"dipole": "Dipole", "dipole_inv_v": "Inverted V", "fan_dipole": "Fan
             "dipole_v": "V dipole", "sloper": "Sloper", "g5rv": "G5RV", "ground_plane": "Ground plane",
             "trap_dipole": "Trap dipole", "loaded_dipole": "Coil-loaded dipole", "hat_dipole": "Dipole with coils and hats",
             "cap_dipole": "Dipole with series capacitors", "loaded_efhw": "Coil-loaded end-fed",
-            "hat_vertical": "Vertical with top hat and coil", "trap_vertical": "Trap vertical",
+            "hat_vertical": "Vertical with top hat and coil", "multitrap_dipole": "Multi-trap dipole",
+            "multitrap_vertical": "Multi-trap vertical", "trap_vertical": "Trap vertical",
             "loaded_vertical": "Coil-loaded vertical"}
 # Designs with components, and the setting that gives the Q of the component they use.
 LOADED = {"trap_dipole": "trap_q", "loaded_dipole": "coil_q", "hat_dipole": "coil_q", "cap_dipole": "capacitor_q",
           "loaded_efhw": "coil_q", "hat_vertical": "coil_q", "trap_vertical": "trap_q",
-          "loaded_vertical": "coil_q"}
+          "loaded_vertical": "coil_q",
+          "multitrap_dipole": "trap_q", "multitrap_vertical": "trap_q"}
 EFFORT = {"quick": (10, 4), "normal": (20, 9), "thorough": (30, 19)}  # candidates per generation, generations
 RATIOS = {"efhw": (49.0, 64.0), "loaded_efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
 SEARCH_PRESET, CHECK_PRESET = "draft", "balanced"
@@ -78,7 +81,8 @@ class Outcome:
 
 def families(project: Project) -> list[str]:
     cfg = project.advisor_config
-    return [f for f in (cfg.family_priorities or FAMILIES) if f in FAMILIES and (cfg.components or f not in LOADED)]
+    plain = [f for f in (cfg.family_priorities or FAMILIES) if f in FAMILIES and f not in LOADED]
+    return plain + (list(LOADED) if cfg.components else [])  # the option decides on the designs with components
 
 
 def band_weights(project: Project) -> dict[int, float]:
@@ -92,28 +96,29 @@ SIDE_MIN_M = 0.5  # a smaller offset is the same as no offset
 def cable_to(project: Project, feed: np.ndarray, side_m: float = 0.0, bearing_deg: float | None = None) -> Coax:
     """A route from the shack: level run to the foot of the feedpoint, then straight up.
 
+    With buildings it leaves the wall nearest the shack and runs outdoors, round them.
+
     With ``side_m`` the cable rises that far from the feedpoint, towards ``bearing_deg`` (compass), and arrives
     level at the height of the feedpoint, so that it does not hang beneath the antenna.
     """
     start = np.array(project.rf_station.shack_xyz, float)
+    feed = np.asarray(feed, float)
+    first, _ = cable.outside_route(project, feed[:2])
+    toward = (first[-1] if first else start[:2]) - feed[:2]
     if side_m >= SIDE_MIN_M and feed[2] > start[2] + 0.5:
         if bearing_deg is None:
-            toward = start[:2] - feed[:2]
             toward = toward / np.linalg.norm(toward) if np.linalg.norm(toward) > 1e-6 else np.array([1.0, 0.0])
         else:
             toward = np.array([np.sin(np.radians(bearing_deg)), np.cos(np.radians(bearing_deg))])
-        rise = feed[:2] + side_m * toward
-        path = [start]
-        for point in (np.array([*rise, start[2]]), np.array([*rise, feed[2]]), np.asarray(feed, float)):
-            if np.linalg.norm(point - path[-1]) > 0.05:
-                path.append(point)
-        old = project.rf_station.coax or Coax(path_xyz=[(0, 0, 0), (0, 0, 1)])
-        return old.model_copy(update={"path_xyz": [tuple(round(float(v), 3) for v in p) for p in path], "chokes": []})
-    foot = np.array([feed[0], feed[1], start[2]])
+        climb = feed[:2] + side_m * toward
+        waypoints, climb = cable.outside_route(project, climb)
+    else:
+        waypoints, climb = cable.outside_route(project, feed[:2])
     path = [start]
-    if np.linalg.norm(foot - start) > 0.5:
-        path.append(foot)
-    path.append(feed)
+    for point in [np.array([*w, start[2]]) for w in waypoints] \
+            + [np.array([*climb, start[2]]), np.array([*climb, feed[2]]), feed]:
+        if np.linalg.norm(point - path[-1]) > 0.05:
+            path.append(point)
     old = project.rf_station.coax or Coax(path_xyz=[(0, 0, 0), (0, 0, 1)])
     return old.model_copy(update={"path_xyz": [tuple(round(float(v), 3) for v in p) for p in path], "chokes": []})
 
@@ -151,7 +156,7 @@ def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, floa
     values = dict(zip(searched, (float(v) for v in x[4:4 + len(searched)]), strict=True))
     if family in LOADED:  # the Q of a component is an assumption of the user, not something to optimise
         values["q_factor"] = getattr(project.advisor_config, LOADED[family])
-    for name in ("radials", "elements", "rings"):
+    for name in ("radials", "elements", "rings", "traps"):
         if name in values:
             values[name] = float(round(values[name]))
     if family in RATIOS:
@@ -172,10 +177,60 @@ def route(project: Project, values: dict[str, float], position: np.ndarray) -> C
     bearing = None
     if side >= SIDE_MIN_M:  # in the gap between two radials, on the side of the shack
         n = max(round(values.get("radials", 1)), 1)
-        toward = np.degrees(np.arctan2(*(np.array(project.rf_station.shack_xyz[:2]) - position[:2])))
+        way, _ = cable.outside_route(project, position[:2])  # it arrives from the last bend, not from the shack
+        toward = np.degrees(np.arctan2(*((way[-1] if way else np.array(project.rf_station.shack_xyz[:2])) - position[:2])))
         gaps = values.get("azimuth_deg", 0.0) + (np.arange(n) + 0.5) * 360 / n
         bearing = float(gaps[np.argmin(np.abs((gaps - toward + 180) % 360 - 180))])
     return cable_to(project, position, side, bearing)
+
+
+def trap_guess(project: Project, family: str) -> dict[str, float] | None:
+    """A first guess for a multi-trap design: a trap and a section of length 0.95 of a quarter wave per band.
+
+    The arm up to the trap of a band is about a quarter wave there (the end effect and the trap inductance are left
+    to the search); the tail carries the lowest band. None when there are fewer than three bands.
+    """
+    bands = sorted(project.advisor_config.target_bands_m)
+    if family not in ("multitrap_dipole", "multitrap_vertical") or len(bands) < 3:
+        return None
+    if len(bands) > templates.MAX_TRAPS + 1:  # spread the traps over the bands
+        picks = np.linspace(0, len(bands) - 1, templates.MAX_TRAPS + 1).round().astype(int)
+        bands = [bands[i] for i in picks]
+    freqs = sorted((sum(BANDS[b]) / 2 for b in bands), reverse=True)
+    arms = [0.95 * 299.792458 / 4 / f for f in freqs]  # metres
+    traps = len(freqs) - 1
+    # a small inductance: below its resonance a trap is a coil, and a large one shortens the arm too much
+    guess = {"traps": float(traps), "tail_m": arms[-1] - arms[-2], "l_uh": 1.0}
+    for k in range(1, traps + 1):
+        guess[f"section_{k}_m"] = arms[k - 1] - (arms[k - 2] if k > 1 else 0.0)
+        guess[f"f_trap_{k}_mhz"] = freqs[k - 1]
+    return guess
+
+
+def near_guess(project: Project, family: str, x: np.ndarray, rng: np.random.Generator, spread: float) -> np.ndarray:
+    """``x`` with the template parameters of the band-based guess, each scaled by up to ``spread`` either way."""
+    guess = trap_guess(project, family)
+    if guess is None:
+        return x
+    limits = np.array(bounds(project, family))
+    names = [n for n in templates.TEMPLATES[family].params if n != "q_factor"]
+    out = np.array(x, float)
+    for name, value in guess.items():
+        column = 4 + names.index(name)
+        factor = 1.0 if name == "traps" else 1 + rng.uniform(-spread, spread)
+        out[column] = np.clip(value * factor, *limits[column])
+    return out
+
+
+def seeded(project: Project, family: str, start: np.ndarray) -> np.ndarray:
+    """``start`` with its first rows near the band-based guess (the first one exactly on it)."""
+    if trap_guess(project, family) is None:
+        return start
+    rng = np.random.default_rng(0)
+    out = np.array(start, float)
+    for row in range(min(len(out), 1 + len(out) // 3)):
+        out[row] = near_guess(project, family, out[row], rng, 0.0 if row == 0 else 0.15)
+    return out
 
 
 def feasible_start(project: Project, family: str, count: int, rng: np.random.Generator,
@@ -183,8 +238,10 @@ def feasible_start(project: Project, family: str, count: int, rng: np.random.Gen
     """Random designs that fit the site, the closest misses filling up; None if nothing fits."""
     limits = np.array(bounds(project, family))
     found, misses = [], []
-    for _ in range(tries):
+    for attempt in range(tries):
         x = limits[:, 0] + rng.random(len(limits)) * (limits[:, 1] - limits[:, 0])
+        if attempt % 3:  # random lengths almost never fit with several traps: most draws start near the guess
+            x = near_guess(project, family, x, rng, 0.1 + 0.4 * attempt / tries)
         error = violation(project, decode(project, family, x)[2], project.advisor_config.min_wire_height_m)
         if error == 0:
             found.append(x)
@@ -351,6 +408,7 @@ def search(project: Project, workers: int | None = None, executable: str | None 
                 outcome.rejected[family] = "no design fits the antenna areas, boundary and heights"
                 done = (number + 1) * (steps // len(chosen))
                 continue
+            start = seeded(project, family, start)
 
             def mapper(_func, values, name=name, family=family):
                 nonlocal tried, promising

@@ -345,6 +345,31 @@ def _trap_dipole(o, p):
         q_factor=p["q_factor"], c_pf=round(c, 2))])
 
 
+MAX_TRAPS = 4
+
+
+def _trap_chain(p, conductor: str, name: str) -> tuple[float, list[LumpedLoad]]:
+    """Traps in series along one wire: the length of the wire and a trap at the end of each of the first sections.
+
+    Section k is cut for the band of trap k, whose parallel resonance (Thomson) isolates what lies beyond it.
+    """
+    traps = min(max(round(p["traps"]), 2), MAX_TRAPS)
+    sections = [p[f"section_{k}_m"] for k in range(1, traps + 1)]
+    total = sum(sections) + p["tail_m"]
+    loads, reach = [], 0.0
+    for k, section in enumerate(sections, 1):
+        reach += section
+        loads.append(LumpedLoad(
+            id=f"trap_{k}_{name}", type="trap", conductor_id=conductor, position_norm=round(reach / total, 4),
+            l_uh=p["l_uh"], q_factor=p["q_factor"], c_pf=round(trap_capacitance_pf(p["l_uh"], p[f"f_trap_{k}_mhz"]), 2)))
+    return total, loads
+
+
+def _multitrap_dipole(o, p):
+    total, _ = _trap_chain(p, "left", "left")
+    return _loaded_arms("multitrap_dipole", o, p, total, lambda arm: _trap_chain(p, arm, arm)[1])
+
+
 def _loaded_dipole(o, p):
     return _loaded_arms("loaded_dipole", o, p, p["length_m"] / 2, lambda arm: [LumpedLoad(
         id=f"coil_{arm}", type="coil", conductor_id=arm, position_norm=p["coil_pos"], l_uh=p["l_uh"],
@@ -391,6 +416,12 @@ def _trap_vertical(o, p):
     trap = LumpedLoad(id="trap_1", type="trap", conductor_id="radiator", position_norm=round(p["inner_m"] / height, 4),
                       l_uh=p["l_uh"], q_factor=p["q_factor"], c_pf=round(c, 2))
     return _vertical_with("trap_vertical", o, p, height, [trap])
+
+
+def _multitrap_vertical(o, p):
+    """A vertical with several traps in the radiator: it is shorter on each higher band."""
+    height, loads = _trap_chain(p, "radiator", "radiator")
+    return _vertical_with("multitrap_vertical", o, p, height, loads)
 
 
 def _loaded_vertical(o, p):
@@ -455,6 +486,10 @@ TEMPLATES: dict[str, Template] = {
            ratio=(9, 1, 16, ":1")),
         _t("trap_dipole", _trap_dipole, inner_m=(4.8, 1.5, 40, "m"), outer_m=(3.2, 0.3, 30, "m"),
            l_uh=(10, 1, 100, "uH"), f_trap_mhz=(7.1, 1.8, 30, "MHz"), q_factor=(150, 10, 1000, "")),
+        _t("multitrap_dipole", _multitrap_dipole, traps=(3, 2, 4, ""), section_1_m=(2.4, 0.3, 30, "m"), section_2_m=(1.2, 0.3, 30, "m"),
+           section_3_m=(1.5, 0.3, 30, "m"), section_4_m=(2.0, 0.3, 30, "m"), tail_m=(2.5, 0.3, 30, "m"),
+           f_trap_1_mhz=(28.4, 1.8, 30, "MHz"), f_trap_2_mhz=(21.2, 1.8, 30, "MHz"), f_trap_3_mhz=(14.2, 1.8, 30, "MHz"),
+           f_trap_4_mhz=(7.1, 1.8, 30, "MHz"), l_uh=(1.5, 0.3, 30, "uH"), q_factor=(150, 10, 1000, "")),
         _t("loaded_dipole", _loaded_dipole, length_m=(20.0, 3, 160, "m"), coil_pos=(0.6, 0.15, 0.9, ""),
            l_uh=(30, 1, 300, "uH"), q_factor=(150, 10, 1000, "")),
         _t("hat_dipole", _hat_dipole, length_m=(10.0, 3, 80, "m"), hat_m=(1.0, 0.3, 4, "m"),
@@ -466,6 +501,12 @@ TEMPLATES: dict[str, Template] = {
         _t("trap_vertical", _trap_vertical, inner_m=(3.5, 1.0, 15, "m"), outer_m=(2.5, 0.3, 12, "m"),
            l_uh=(10, 1, 100, "uH"), f_trap_mhz=(14.2, 1.8, 30, "MHz"), radials=(4, 2, 16, ""),
            radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg"), q_factor=(150, 10, 1000, "")),
+        _t("multitrap_vertical", _multitrap_vertical, traps=(3, 2, 4, ""),
+           section_1_m=(2.4, 0.3, 12, "m"), section_2_m=(1.2, 0.3, 12, "m"),
+           section_3_m=(1.5, 0.3, 12, "m"), section_4_m=(2.0, 0.3, 12, "m"), tail_m=(2.5, 0.3, 12, "m"),
+           f_trap_1_mhz=(28.4, 1.8, 30, "MHz"), f_trap_2_mhz=(21.2, 1.8, 30, "MHz"), f_trap_3_mhz=(14.2, 1.8, 30, "MHz"),
+           f_trap_4_mhz=(7.1, 1.8, 30, "MHz"), l_uh=(1.5, 0.3, 30, "uH"), q_factor=(150, 10, 1000, ""),
+           radials=(4, 2, 16, ""), radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg")),
         _t("loaded_vertical", _loaded_vertical, height_m=(5.0, 1, 15, "m"), coil_pos=(0.4, 0.15, 0.9, ""),
            l_uh=(20, 1, 300, "uH"), radials=(4, 2, 16, ""),
            radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg"), q_factor=(150, 10, 1000, "")),

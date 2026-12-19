@@ -57,7 +57,7 @@ def test_rules_of_the_site():
 
 @pytest.mark.nec
 def test_search_returns_ranked_antennas_that_fit(engine):
-    project = site(target_bands_m=[20, 10], family_priorities=["dipole", "efhw"],
+    project = site(target_bands_m=[20, 10], family_priorities=["dipole", "efhw"], components=False,
                    effort="quick")
     steps = []
     outcome = search.search(project, workers=1, executable=engine.executable,
@@ -76,7 +76,7 @@ def test_search_returns_ranked_antennas_that_fit(engine):
 
 @pytest.mark.nec
 def test_too_small_a_site_is_reported(engine):
-    project = site(target_bands_m=[80], family_priorities=["dipole"], effort="quick")
+    project = site(target_bands_m=[80], family_priorities=["dipole"], components=False, effort="quick")
     project.constraints.zones = [Zone(id="yard", points_xy=[(0, 0), (2, 0), (2, 2), (0, 2)], max_height_m=4)]
     outcome = search.search(project, workers=1, executable=engine.executable)
     assert not outcome.candidates and "fits" in outcome.rejected["dipole"]
@@ -115,6 +115,7 @@ def window(qtbot, monkeypatch, tmp_path):
 def test_dialog_searches_and_loads_the_choice(window, qtbot, engine, monkeypatch):
     monkeypatch.setenv("BOWSIM_NEC2", engine.executable)
     dialog = AdvisorDialog(window)
+    dialog.components.setChecked(False)
     qtbot.addWidget(dialog)
     for band, (use, _) in dialog.bands.items():
         use.setChecked(band == 10)
@@ -146,7 +147,7 @@ def test_drawing_an_area_and_a_boundary(window, monkeypatch):
 @pytest.mark.nec
 def test_progress_counts_the_designs_that_could_work(engine):
     texts = []
-    project = site(target_bands_m=[20], family_priorities=["dipole"], effort="quick")
+    project = site(target_bands_m=[20], family_priorities=["dipole"], components=False, effort="quick")
     project.rf_station.atu.location = "shack"  # with a tuner every design that can be simulated has a usable band
     search.search(project, workers=1, progress=lambda done, total, text: texts.append(text))
     counted = [t for t in texts if "designs tried" in t]
@@ -183,7 +184,7 @@ def test_dialog_explains_overlapping_objects_and_selects_them(window, qtbot):
 @pytest.mark.nec
 def test_each_design_is_reported_as_soon_as_it_passes_the_check(engine):
     events = []
-    project = site(target_bands_m=[20], family_priorities=["dipole", "efhw"], effort="quick")
+    project = site(target_bands_m=[20], family_priorities=["dipole", "efhw"], components=False, effort="quick")
     project.rf_station.atu.location = "shack"
     outcome = search.search(project, workers=1, progress=lambda d, t, text: events.append(("progress", text)),
                             found=lambda c: events.append(("found", c.family)))
@@ -197,6 +198,7 @@ def test_each_design_is_reported_as_soon_as_it_passes_the_check(engine):
 def test_dialog_table_fills_while_the_search_runs(window, qtbot, engine, monkeypatch):
     monkeypatch.setenv("BOWSIM_NEC2", engine.executable)
     dialog = AdvisorDialog(window)
+    dialog.components.setChecked(False)
     qtbot.addWidget(dialog)
     for band, (use, _) in dialog.bands.items():
         use.setChecked(band == 20)

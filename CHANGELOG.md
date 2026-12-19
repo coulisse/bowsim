@@ -3,10 +3,18 @@
 ## Unreleased
 
 ### Changed
+- Find antennas: the designs with traps, coils, capacitors and hats are no longer listed one by one; the option
+  "Also try every design with traps, coils, capacitors and hats" tries all of them.
+- The cable leaves the wall nearest the shack and runs outdoors, round the buildings, to the antenna; an antenna
+  on a roof is reached up the outside of the wall. The vertical's cable arrives from the last bend of that route.
+- The pattern plots show the gain in dBi: labelled rings every 2 or 5 dB and the peak value written on the lobe.
 - A new project starts without an antenna (insert a template or draw one); the Find antennas window fits small
   screens, with its settings scrolling.
 
 ### Added
+- Multi-trap dipole and vertical: 2 to 4 traps in series on each arm (or on the radiator), each with its own section
+  length and resonant frequency, searched for the chosen bands.
+- "Save all antennas…" in Find antennas: a project file and a build sheet for every antenna of the table.
 - The Advisor searches how the cable of a vertical arrives: straight up beneath the feedpoint, or rising up to 6 m away
   and arriving level between two radials. The build sheet says when the last stretch is level and needs a support.
 - Select all / clear all for the bands and the antenna types in the Find antennas window.
@@ -41,6 +49,11 @@
   (Cebik's equations), hex beam, cobweb and Beverage; the Advisor tries the simple ones.
 
 ### Fixed
+- Building meshes with many objects are faster: the test that opens the wire grid where objects overlap runs in
+  compiled code (a station with 58 buildings: a simulation with the convergence test went from 14.7 s to 9.5 s,
+  results unchanged).
+- The window no longer freezes while a simulation runs: the simulation works in its own process instead of a thread of the
+  application (meshing and the terrain calculation are Python code that held the interpreter lock).
 - When the average gain test fails, the message names the tightest junction in the model (wires meeting at a small
   angle, such as a cable hanging under sloping radials, lower NEC-2 accuracy).
 - The Advisor let verticals (ground plane, vertical with radials, top hat) stand taller than the height allowed in the

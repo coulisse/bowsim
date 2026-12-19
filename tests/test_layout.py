@@ -144,6 +144,9 @@ def test_pattern_and_terrain_views_show_the_relief(qtbot, project, tmp_path, mon
     flat = simulate_frequency(hill, 14.1, "draft", make_engine(), convergence=False)
     window._finished([flat], window.doc.revision)
     assert "NOT included" in window.patterns.info.text() and len(window.patterns.figure.axes) == 2
+    azimuth_axis = window.patterns.figure.axes[0]
+    assert any(t.get_text().endswith(" dBi") for t in azimuth_axis.texts)  # the peak is written on the lobe
+    assert all(label.get_text() for label in azimuth_axis.get_yticklabels()) and "dBi" in azimuth_axis.get_title()
     window.doc.saved_revision = window.doc.revision
     window.close()
 

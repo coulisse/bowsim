@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -29,12 +31,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bowsim import paths
 from bowsim.advisor.report import build_sheet
-from bowsim.advisor.search import EFFORT, FAMILIES, LOADED, Outcome, StationError, families, rank, search, usable_bands
+from bowsim.advisor.search import (
+    EFFORT,
+    FAMILIES,
+    LOADED,
+    Outcome,
+    StationError,
+    families,
+    rank,
+    search,
+    usable_bands,
+    with_antenna,
+)
 from bowsim.core_em.engine import Cancelled
+from bowsim.gui import environment
 from bowsim.gui import items as scene
 from bowsim.schema.catalogues import BANDS
 from bowsim.schema.models import Project
+from bowsim.schema.station import for_saving
 
 EFFORT_TEXT = {"quick": "quick (rough)", "normal": "normal", "thorough": "thorough (several times longer)"}
 
@@ -127,7 +143,7 @@ class AdvisorDialog(QDialog):
             self.effort.addItem(EFFORT_TEXT[key], key)
         self.effort.setCurrentIndex(self.effort.findData(cfg.effort))
         form.addRow("Search", self.effort)
-        self.components = QCheckBox("Also try traps, loading coils, capacitors and hats")
+        self.components = QCheckBox("Also try every design with traps, coils, capacitors and hats")
         self.components.setChecked(cfg.components)
         self.components.setToolTip("Adds designs with components to the search. Longer search; lengths, inductances "
                                    "and capacitances are optimised and may be any value.")
@@ -147,6 +163,8 @@ class AdvisorDialog(QDialog):
         chosen = families(self.doc.project)
         self.families: dict[str, QCheckBox] = {}
         for key, name in FAMILIES.items():
+            if key in LOADED:  # these follow the option above, whatever the type
+                continue
             box = self.families[key] = QCheckBox(name)
             box.setChecked(key in chosen)
             column.addWidget(box)
@@ -188,9 +206,12 @@ class AdvisorDialog(QDialog):
         self.load_button.clicked.connect(lambda _=False: self.load())
         self.save_button = QPushButton("Save build sheet…")
         self.save_button.clicked.connect(lambda _=False: self.save_sheet())
+        self.save_all_button = QPushButton("Save all antennas…")
+        self.save_all_button.setToolTip("One project file and one build sheet for each antenna in the table")
+        self.save_all_button.clicked.connect(lambda _=False: self.save_all())
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
-        for button in (self.load_button, self.save_button):
+        for button in (self.load_button, self.save_button, self.save_all_button):
             button.setEnabled(False)
             bottom.addWidget(button)
         bottom.addStretch(1)
@@ -218,10 +239,9 @@ class AdvisorDialog(QDialog):
         except ValueError:
             self.status.setText("DX azimuths must be numbers in degrees, separated by commas")
             return False
-        chosen = [k for k, box in self.families.items()
-                  if box.isChecked() and (self.components.isChecked() or k not in LOADED)]
+        chosen = [k for k, box in self.families.items() if box.isChecked()]
         bands = [b for b, (use, _) in self.bands.items() if use.isChecked()]
-        if not chosen or not bands:
+        if not (chosen or self.components.isChecked()) or not bands:
             self.status.setText("Choose at least one band and one antenna type")
             return False
         values = {"target_bands_m": bands, "priority_bands": [b for b in bands if self.bands[b][1].isChecked()],
@@ -315,6 +335,7 @@ class AdvisorDialog(QDialog):
         self.sheet.setPlainText(build_sheet(self.project, c) if c else "")
         self.load_button.setEnabled(c is not None)
         self.save_button.setEnabled(c is not None)
+        self.save_all_button.setEnabled(bool(self.outcome and self.outcome.candidates))
 
     def load(self, verify: bool = True) -> None:
         """Put the chosen antenna in the scene and open the simulation settings."""
@@ -337,6 +358,31 @@ class AdvisorDialog(QDialog):
         if path:
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(self.sheet.toPlainText() + "\n")
+
+    def save_all(self, folder: str | None = None) -> int:
+        """Write every antenna of the table as a project file with its build sheet; returns how many."""
+        if not (self.outcome and self.outcome.candidates):
+            return 0
+        if folder is None:
+            start = paths.antennas_directory(environment.data_directory())
+            start.mkdir(parents=True, exist_ok=True)
+            folder = QFileDialog.getExistingDirectory(self, "Save all antennas in", str(start))
+        if not folder:
+            return 0
+        station_id = self.project.project_meta.station_id
+        linked = bool(station_id) and self.window_.library().get(station_id) is not None
+        try:
+            for number, c in enumerate(self.outcome.candidates, 1):
+                project = with_antenna(self.project, c.antenna, c.coax)
+                project.project_meta.name = f"{FAMILIES[c.family]} {number}"
+                stem = Path(folder) / f"{number:02d}_{c.family}"
+                (for_saving(project) if linked else project).save(f"{stem}.json")
+                stem.with_suffix(".txt").write_text(build_sheet(self.project, c) + "\n", encoding="utf-8")
+        except OSError as error:
+            QMessageBox.warning(self, "Save all antennas", str(error))
+            return 0
+        self.status.setText(f"{len(self.outcome.candidates)} antennas saved in {folder}")
+        return len(self.outcome.candidates)
 
     def done(self, result: int) -> None:
         if self.thread and self.thread.isRunning():
