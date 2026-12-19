@@ -47,6 +47,9 @@ Implemented (M1, subject to the status above):
   - The Antenna Advisor tries dipole, V dipole, inverted V, sloper, fan dipole, G5RV, EFHW, off-centre fed, random
     wire, delta loop, horizontal loop, vertical with radials, ground plane and the 2-3 element beam; the other
     templates are for the editor.
+  - For verticals the cable route is one of the searched variables (`cable_side_m`, 0 to 6 m): a cable hanging
+    beneath sloping radials lowers NEC-2 accuracy (the average gain test rose from 1.00 to 1.21 with radials sloping 59°).
+    A level stretch needs a support or messenger wire, which the Advisor does not check.
   - **Designs with components** (`trap_dipole`, `loaded_dipole`, `hat_dipole`, `cap_dipole`, `loaded_efhw`,
     `hat_vertical`, `trap_vertical`, `loaded_vertical`): traps, loading coils, series capacitors and capacitive hats, modelled as NEC lumped loads
     (coil `R + jwL` with R = wL/Q; capacitor `1/(jwC)` with a series R = X/Q; trap = coil in parallel with C,
@@ -269,7 +272,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run on Python 3.12 with PyNEC 2.4.1: 273 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 279 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |

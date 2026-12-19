@@ -42,6 +42,7 @@ EFFORT = {"quick": (10, 4), "normal": (20, 9), "thorough": (30, 19)}  # candidat
 RATIOS = {"efhw": (49.0, 64.0), "loaded_efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
 SEARCH_PRESET, CHECK_PRESET = "draft", "balanced"
 INFEASIBLE = 1000.0
+MAX_SIDE_M = 6.0  # how far from a vertical its cable may rise before it arrives level
 
 
 @dataclass
@@ -85,9 +86,29 @@ def band_weights(project: Project) -> dict[int, float]:
     return {b: 2.0 if b in cfg.priority_bands else 1.0 for b in cfg.target_bands_m}
 
 
-def cable_to(project: Project, feed: np.ndarray) -> Coax:
-    """A route from the shack: level run to the foot of the feedpoint, then straight up."""
+SIDE_MIN_M = 0.5  # a smaller offset is the same as no offset
+
+
+def cable_to(project: Project, feed: np.ndarray, side_m: float = 0.0, bearing_deg: float | None = None) -> Coax:
+    """A route from the shack: level run to the foot of the feedpoint, then straight up.
+
+    With ``side_m`` the cable rises that far from the feedpoint, towards ``bearing_deg`` (compass), and arrives
+    level at the height of the feedpoint, so that it does not hang beneath the antenna.
+    """
     start = np.array(project.rf_station.shack_xyz, float)
+    if side_m >= SIDE_MIN_M and feed[2] > start[2] + 0.5:
+        if bearing_deg is None:
+            toward = start[:2] - feed[:2]
+            toward = toward / np.linalg.norm(toward) if np.linalg.norm(toward) > 1e-6 else np.array([1.0, 0.0])
+        else:
+            toward = np.array([np.sin(np.radians(bearing_deg)), np.cos(np.radians(bearing_deg))])
+        rise = feed[:2] + side_m * toward
+        path = [start]
+        for point in (np.array([*rise, start[2]]), np.array([*rise, feed[2]]), np.asarray(feed, float)):
+            if np.linalg.norm(point - path[-1]) > 0.05:
+                path.append(point)
+        old = project.rf_station.coax or Coax(path_xyz=[(0, 0, 0), (0, 0, 1)])
+        return old.model_copy(update={"path_xyz": [tuple(round(float(v), 3) for v in p) for p in path], "chokes": []})
     foot = np.array([feed[0], feed[1], start[2]])
     path = [start]
     if np.linalg.norm(foot - start) > 0.5:
@@ -116,7 +137,8 @@ def bounds(project: Project, family: str) -> list[tuple[float, float]]:
     sites = len([a for a in project.constraints.anchors if a.allow_feedpoint])
     return [(float(low[0]), float(high[0])), (float(low[1]), float(high[1])), (bottom, max(top, bottom + 0.1)),
             (-float(max(sites, 1)), float(sites))] \
-        + [(p.low, p.high) for name, p in templates.TEMPLATES[family].params.items() if name != "q_factor"]
+        + [(p.low, p.high) for name, p in templates.TEMPLATES[family].params.items() if name != "q_factor"] \
+        + ([(0.0, MAX_SIDE_M)] if family in VERTICALS else [])
 
 
 def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, float], Antenna]:
@@ -126,7 +148,7 @@ def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, floa
         a = anchors[min(int(x[3]), len(anchors) - 1)]
         position = np.array([a.xyz[0], a.xyz[1], min(position[2], a.xyz[2] + a.max_mast_add_m)])
     searched = [name for name in templates.TEMPLATES[family].params if name != "q_factor"]
-    values = dict(zip(searched, (float(v) for v in x[4:]), strict=True))
+    values = dict(zip(searched, (float(v) for v in x[4:4 + len(searched)]), strict=True))
     if family in LOADED:  # the Q of a component is an assumption of the user, not something to optimise
         values["q_factor"] = getattr(project.advisor_config, LOADED[family])
     for name in ("radials", "elements", "rings"):
@@ -138,7 +160,22 @@ def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, floa
         values["elements"] = 1.0  # a single loop here; arrays are for the editor
     values = {k: round(v, 2) for k, v in values.items()}
     position = np.round(position, 2)
-    return position, values, templates.build(family, tuple(position), **values)
+    antenna = templates.build(family, tuple(position), **values)
+    if family in VERTICALS:
+        values["cable_side_m"] = round(float(x[4 + len(searched)]), 2)
+    return position, values, antenna
+
+
+def route(project: Project, values: dict[str, float], position: np.ndarray) -> Coax:
+    """The cable of a design: beneath the feedpoint, or arriving level from the side for a vertical."""
+    side = values.get("cable_side_m", 0.0)
+    bearing = None
+    if side >= SIDE_MIN_M:  # in the gap between two radials, on the side of the shack
+        n = max(round(values.get("radials", 1)), 1)
+        toward = np.degrees(np.arctan2(*(np.array(project.rf_station.shack_xyz[:2]) - position[:2])))
+        gaps = values.get("azimuth_deg", 0.0) + (np.arange(n) + 0.5) * 360 / n
+        bearing = float(gaps[np.argmin(np.abs((gaps - toward + 180) % 360 - 180))])
+    return cable_to(project, position, side, bearing)
 
 
 def feasible_start(project: Project, family: str, count: int, rng: np.random.Generator,
@@ -227,12 +264,12 @@ def assess(project: Project, preset: str, executable: str, mapper=map) -> list[B
 
 def _probe(x: np.ndarray, project: Project, family: str, executable: str) -> tuple[float, int]:
     """Cost of a design, and how many target bands it can use (0 when it does not fit or cannot be run)."""
-    position, _, antenna = decode(project, family, x)
+    position, values, antenna = decode(project, family, x)
     error = violation(project, antenna, project.advisor_config.min_wire_height_m)
     if error > 0:
         return INFEASIBLE + error, 0
     try:
-        trial = with_antenna(project, antenna, cable_to(project, position))
+        trial = with_antenna(project, antenna, route(project, values, position))
         bands = assess(trial, SEARCH_PRESET, executable)
         return -total(project, bands), len(usable_bands(project, bands))
     except (ValueError, EngineError):  # a geometry NEC cannot model
@@ -372,7 +409,7 @@ def _finalists(result, count: int = 5) -> list:
 
 def _verify(project: Project, family: str, x, executable: str, mapper) -> Candidate | str:
     position, values, antenna = decode(project, family, x)
-    coax = cable_to(project, position)
+    coax = route(project, values, position)
     trial = with_antenna(project, antenna, coax)
     try:
         bands = assess(trial, CHECK_PRESET, executable, mapper)

@@ -88,7 +88,8 @@ def test_the_q_of_a_component_comes_from_the_settings_and_is_not_searched():
     project = site(coil_q=90.0, capacitor_q=300.0)
     for family, setting in search.LOADED.items():
         x = np.array([b[0] for b in search.bounds(project, family)])
-        assert len(x) == 4 + len(templates.TEMPLATES[family].params) - 1  # no variable for the Q
+        extra = 1 if family in search.VERTICALS else 0  # verticals also search how their cable arrives
+        assert len(x) == 4 + len(templates.TEMPLATES[family].params) - 1 + extra  # no variable for the Q
         _, values, antenna = search.decode(project, family, x)
         assert values["q_factor"] == getattr(project.advisor_config, setting)
         assert {load.q_factor for load in antenna.lumped_loads} == {values["q_factor"]}
@@ -191,3 +192,83 @@ def test_a_loading_coil_makes_a_short_vertical_less_capacitive():
     plain = simulate("vertical_radials", 7.1, height=2.0, height_m=4.0, radial_droop_deg=0.0).z_antenna
     loaded = simulate("loaded_vertical", 7.1, height=2.0, height_m=4.0, l_uh=40.0, radial_droop_deg=0.0).z_antenna
     assert plain.imag < -150 and loaded.imag > plain.imag + 150
+
+
+def umbrella(droop):
+    from bowsim.schema.models import Coax, GroundSystem, Project, ProjectMeta, RfStation
+
+    antenna = templates.build("vertical_radials", (0, 0, 4.3), height_m=3.67, radials=8, radial_length_m=1.8,
+                              radial_droop_deg=droop)
+    station = RfStation(coax=Coax(type="RG-213", path_xyz=[(0, 0, 2.3), (0, 0, 4.3)]),
+                        ground_system=GroundSystem(type="none"))
+    return Project(project_meta=ProjectMeta(name="umbrella"), antenna=antenna, rf_station=station)
+
+
+def test_the_gain_test_error_names_the_tightest_junction():
+    from bowsim.core_em.mesher import mesh
+    from bowsim.core_em.simulate import _junction_hint
+    from bowsim.core_em.validator import tightest_junction
+
+    angle, wires = tightest_junction(mesh(umbrella(59.0), 14.2, "draft", True))
+    assert angle == pytest.approx(23, abs=1.5) and "radial" in wires  # neighbouring radials, 23 degrees apart
+    hint = _junction_hint(umbrella(59.0), 14.2, "draft", None)
+    assert "degrees, between" in hint and "Flatten the radials" in hint
+    flat_angle, _ = tightest_junction(mesh(umbrella(0.0), 14.2, "draft", True))
+    assert flat_angle == pytest.approx(45, abs=1.5)  # flat radials: only the neighbours, 45 degrees apart
+
+
+@pytest.mark.nec
+def test_sloping_radials_above_a_hanging_cable_raise_the_gain_test():
+    from bowsim.core_em.engine import make_engine
+    from bowsim.core_em.simulate import average_gain
+
+    engine = make_engine()
+    flat = average_gain(umbrella(0.0), 14.2, engine, "balanced")
+    steep = average_gain(umbrella(59.0), 14.2, engine, "balanced")
+    assert abs(flat - 1) < 0.05 and steep > flat + 0.1
+
+
+def test_a_cable_can_arrive_level_from_the_side_instead_of_hanging_beneath():
+    project = site()
+    project.rf_station.shack_xyz = (10.0, 0.0, 1.5)
+    feed = np.array([0.0, 0.0, 4.3])
+    under = search.cable_to(project, feed).path_xyz
+    assert under[-1] == (0.0, 0.0, 4.3) and under[-2][:2] == (0.0, 0.0)  # straight up beneath the feedpoint
+    side = [np.array(p) for p in search.cable_to(project, feed, side_m=3.0).path_xyz]
+    assert np.allclose(side[-1], feed) and np.allclose(side[-2], [3.0, 0.0, 4.3])  # level for 3 m, towards the shack
+    assert np.allclose(side[1], [3.0, 0.0, 1.5])  # rises away from the antenna
+    assert search.cable_to(project, feed, side_m=0.2).path_xyz == under  # a tiny offset is no offset
+
+
+def test_the_cable_of_a_vertical_arrives_between_two_radials():
+    project = site()
+    project.rf_station.shack_xyz = (10.0, 0.0, 1.5)
+    position = np.array([0.0, 0.0, 4.3])
+    values = {"radials": 4.0, "azimuth_deg": 0.0, "cable_side_m": 3.0}  # radials at 0, 90, 180, 270: the shack is east
+    coax = search.route(project, values, position)
+    tail = np.array(coax.path_xyz[-2]) - np.array(coax.path_xyz[-1])
+    bearing = np.degrees(np.arctan2(tail[0], tail[1])) % 360
+    assert min(abs(bearing - 45.0), abs(bearing - 135.0)) < 1  # a gap between radials, not along one
+
+
+def test_only_verticals_search_their_cable():
+    project = site()
+    assert len(search.bounds(project, "dipole")) == 4 + len(templates.TEMPLATES["dipole"].params)
+    x = np.array([b[0] for b in search.bounds(project, "ground_plane")])
+    assert search.decode(project, "ground_plane", x)[1]["cable_side_m"] == 0.0
+    assert "cable_side_m" not in search.decode(project, "dipole", np.array([b[0] for b in search.bounds(project, "dipole")]))[1]
+
+
+@pytest.mark.nec
+def test_a_cable_arriving_from_the_side_cures_the_gain_test_of_sloping_radials():
+    from bowsim.core_em.engine import make_engine
+    from bowsim.core_em.simulate import average_gain
+
+    project = umbrella(59.0)
+    project.rf_station.shack_xyz = (10.0, 0.0, 1.5)
+    feed = np.array([0.0, 0.0, 4.3])
+    values = {"radials": 8.0, "azimuth_deg": 0.0, "cable_side_m": 3.0}
+    engine = make_engine()
+    under = average_gain(search.with_antenna(project, project.antenna, search.cable_to(project, feed)), 14.2, engine, "balanced")
+    side = average_gain(search.with_antenna(project, project.antenna, search.route(project, values, feed)), 14.2, engine, "balanced")
+    assert under > 1.1 and abs(side - 1) < abs(under - 1) - 0.05

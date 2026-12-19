@@ -12,7 +12,7 @@ from bowsim.core_em.engine import NecEngine, make_engine
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.model import WireModel
 from bowsim.core_em.parser import NecResult
-from bowsim.core_em.validator import check_model
+from bowsim.core_em.validator import check_model, tightest_junction
 from bowsim.rf_chain.chain import solve
 from bowsim.schema.catalogues import PRESETS
 from bowsim.schema.models import Project
@@ -259,7 +259,8 @@ def simulate_frequency(project: Project, f_mhz: float, preset: str, engine: NecE
         gain = average_gain(project, f_mhz, engine, preset, design_f_mhz)
         result.convergence["average_gain"] = gain
         if not 0.8 <= gain <= 1.2:
-            raise ValidationError(f"non-physical model: average gain test gives {gain:.2f} (1.00 expected)")
+            raise ValidationError(f"non-physical model: average gain test gives {gain:.2f} (1.00 expected)"
+                                  + _junction_hint(project, f_mhz, preset, design_f_mhz))
         if not 0.95 <= gain <= 1.05:
             full.warnings.append(f"average gain test gives {gain:.2f} (1.00 expected): gains are uncertain")
         flat = project.model_copy(deep=True)
@@ -273,6 +274,16 @@ def simulate_frequency(project: Project, f_mhz: float, preset: str, engine: NecE
                 full.warnings.append(f"convergence: {name} changes from {a:.1f} to {b:.1f} ohm when the "
                                      "segmentation is doubled")
     return result
+
+
+def _junction_hint(project: Project, f_mhz: float, preset: str, design_f_mhz: float | None) -> str:
+    """Wires meeting at a small angle (a cable hanging under sloping radials, for example) degrade NEC-2."""
+    tight = tightest_junction(mesh(project, f_mhz, preset, True, design_f_mhz=design_f_mhz))
+    if tight is None or tight[0] > 60:
+        return ""
+    return (f"\nThe tightest junction in the model is {tight[0]:.0f} degrees, between {tight[1]}. Wires that meet at "
+            "small angles lower NEC-2 accuracy; in tests, sloping radials above a cable that hangs below them "
+            "raised the average gain test by 5 to 20 %. Flatten the radials or route the cable away from them.")
 
 
 def average_gain(project: Project, f_mhz: float, engine: NecEngine, preset: str,

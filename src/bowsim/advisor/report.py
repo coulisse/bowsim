@@ -24,6 +24,15 @@ def describe(load: LumpedLoad) -> str:
     return f"{load.r_ohm:g} ohm"
 
 
+def _level_tail(c: Candidate) -> tuple[float, float] | None:
+    """Length and height of a cable that arrives level at the feedpoint, as the search routes it for verticals."""
+    path = [np.array(p, float) for p in c.coax.path_xyz]
+    if len(path) < 3 or abs(path[-1][2] - path[-2][2]) > 1e-6 or path[-2][2] <= path[0][2] + 0.5:
+        return None
+    length = float(np.linalg.norm(path[-1] - path[-2]))
+    return (length, float(path[-1][2])) if length >= 0.5 else None
+
+
 def build_sheet(project: Project, c: Candidate) -> str:
     a = c.antenna
     tx = project.rf_station.tx_power_w
@@ -52,6 +61,10 @@ def build_sheet(project: Project, c: Candidate) -> str:
                              f"{st['power_w']:.1f} W dissipated")
     transformer = a.feed.transformer
     cable = sum(float(np.linalg.norm(np.subtract(q, p))) for p, q in itertools.pairwise(c.coax.path_xyz))
+    tail = _level_tail(c)
+    if tail:
+        lines += ["", f"Cable: the last {tail[0]:.1f} m run level at {tail[1]:.1f} m height, beside the antenna",
+                  "instead of hanging beneath it. That stretch needs a support or messenger wire; it is not checked here."]
     lines += ["", f"Feed: {'no transformer' if transformer.type == 'none' else f'{transformer.ratio:g}:1 {transformer.type}'}",
               f"Coax: {c.coax.type}, about {cable:.1f} m from the shack", "",
               "Band   MHz      SWR   DX 5-20 deg  NVIS 60-90 deg  radiated  coax current"]

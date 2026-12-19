@@ -29,6 +29,27 @@ class Issue:
     item: str = ""
 
 
+def tightest_junction(model: WireModel) -> tuple[float, str] | None:
+    """The smallest angle (degrees) between two different wires that share an end, and which wires they are."""
+    starts, ends, _, nodes, owner = model.segment_arrays()
+    lengths = np.linalg.norm(ends - starts, axis=1)
+    incident: dict[int, list[tuple[int, np.ndarray]]] = {}
+    for k, (n0, n1) in enumerate(nodes):
+        d = (ends[k] - starts[k]) / lengths[k]
+        incident.setdefault(n0, []).append((k, d))
+        incident.setdefault(n1, []).append((k, -d))
+    best = None
+    for members in incident.values():
+        for x, (i, di) in enumerate(members):
+            for j, dj in members[x + 1:]:
+                if owner[i] == owner[j]:
+                    continue
+                angle = float(np.degrees(np.arccos(np.clip(di @ dj, -1.0, 1.0))))
+                if best is None or angle < best[0]:
+                    best = (angle, f"{model.wires[owner[i]].source} and {model.wires[owner[j]].source}")
+    return best
+
+
 def check_model(model: WireModel, f_mhz: float, ground: bool = True) -> list[Issue]:
     lam = wavelength(f_mhz)
     issues: dict[tuple[str, str], Issue] = {}

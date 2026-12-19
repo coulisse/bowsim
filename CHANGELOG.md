@@ -7,6 +7,8 @@
   screens, with its settings scrolling.
 
 ### Added
+- The Advisor searches how the cable of a vertical arrives: straight up beneath the feedpoint, or rising up to 6 m away
+  and arriving level between two radials. The build sheet says when the last stretch is level and needs a support.
 - Select all / clear all for the bands and the antenna types in the Find antennas window.
 - M1: project files, antenna templates, wire-grid model, NEC-2 front end, RF chain, command line.
 - M2: graphical application.
@@ -39,6 +41,8 @@
   (Cebik's equations), hex beam, cobweb and Beverage; the Advisor tries the simple ones.
 
 ### Fixed
+- When the average gain test fails, the message names the tightest junction in the model (wires meeting at a small
+  angle, such as a cable hanging under sloping radials, lower NEC-2 accuracy).
 - The Advisor let verticals (ground plane, vertical with radials, top hat) stand taller than the height allowed in the
   antenna area; the top of the radiator is now checked too.
 - A pole standing at the end of a fence (or inside a wall grid) made NEC reject the model and the Advisor stop; the grid now
