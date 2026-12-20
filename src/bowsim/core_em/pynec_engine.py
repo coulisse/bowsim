@@ -232,5 +232,15 @@ class PyNecEngine(NecEngine):
                                  data["currents"], data["pattern"])
 
 
+class InlineEngine(PyNecEngine):
+    """PyNEC in the calling process: three times faster than a worker per run, for the tuning loops that run inside a
+    worker process of their own already. A crash of the solver takes that process down with it."""
+
+    executable = "pynec-inline"
+
+    def run(self, deck: str) -> NecResult:
+        return build_and_run(deck)
+
+
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

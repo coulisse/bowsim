@@ -10,6 +10,7 @@ from __future__ import annotations
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from functools import partial
 from math import log2, sqrt
@@ -34,15 +35,35 @@ FAMILIES = {"dipole": "Dipole", "dipole_inv_v": "Inverted V", "fan_dipole": "Fan
             "trap_dipole": "Trap dipole", "loaded_dipole": "Coil-loaded dipole", "hat_dipole": "Dipole with coils and hats",
             "cap_dipole": "Dipole with series capacitors", "loaded_efhw": "Coil-loaded end-fed",
             "hat_vertical": "Vertical with top hat and coil", "multitrap_dipole": "Multi-trap dipole",
-            "multitrap_vertical": "Multi-trap vertical", "trap_vertical": "Trap vertical",
+            "multitrap_vertical": "Multi-trap vertical", "multiband_fan": "Multi-band fan dipole",
+            "doublet": "Doublet with ladder line", "folded_dipole": "Folded dipole",
+            "t2fd": "T2FD (terminated folded dipole)", "end_fed_counterpoise": "End-fed with counterpoise (W3EDP)", "trap_vertical": "Trap vertical",
+            "cage_dipole": "Cage dipole", "bobtail": "Bobtail curtain", "inverted_l": "Inverted L",
+            "t_vertical": "T vertical", "ef_vertical": "End-fed vertical with unun", "fan_vertical": "Fan vertical",
+            "multiband_yagi": "Multi-band fan Yagi", "x_beam": "X-Beam", "stub_vertical": "Stub vertical", "cobra": "Cobra (ribbon doublet)",
+            "butterfly": "Broadband butterfly (terminated)",
+            "linear_vertical": "Linear-loaded vertical", "terminated_vertical": "Terminated (broadband) vertical",
             "loaded_vertical": "Coil-loaded vertical"}
 # Designs with components, and the setting that gives the Q of the component they use.
 LOADED = {"trap_dipole": "trap_q", "loaded_dipole": "coil_q", "hat_dipole": "coil_q", "cap_dipole": "capacitor_q",
           "loaded_efhw": "coil_q", "hat_vertical": "coil_q", "trap_vertical": "trap_q",
           "loaded_vertical": "coil_q",
           "multitrap_dipole": "trap_q", "multitrap_vertical": "trap_q"}
+
+def base_of(family: str) -> str:
+    """The antenna a loaded variant is made from ("dipole_v+coil" is a V dipole with coils)."""
+    return family.split("+")[0]
+
+
+for _base in templates.LOADABLE:
+    for _kind, _what in templates.KINDS.items():
+        _name = templates.variant_name(_base, _kind)
+        FAMILIES[_name] = f"{FAMILIES[_base]} with {_what}"
+        LOADED[_name] = templates.Q_SETTING[_kind]
+
 EFFORT = {"quick": (10, 4), "normal": (20, 9), "thorough": (30, 19)}  # candidates per generation, generations
-RATIOS = {"efhw": (49.0, 64.0), "loaded_efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
+RATIOS = {"butterfly": (9.0, 16.0), "terminated_vertical": (3.4, 4.0, 6.0), "stub_vertical": (1.0, 4.0, 6.0), "ef_vertical": (49.0, 64.0), "folded_dipole": (4.0, 6.0), "t2fd": (4.0, 6.0, 9.0), "efhw": (49.0, 64.0), "loaded_efhw": (49.0, 64.0), "ocf_windom": (4.0, 6.0), "random_wire": (4.0, 9.0)}
+TUNING = {"quick": 1500, "normal": 2500, "thorough": 4000}  # evaluations of the tuning of a multi-trap design
 SEARCH_PRESET, CHECK_PRESET = "draft", "balanced"
 INFEASIBLE = 1000.0
 MAX_SIDE_M = 6.0  # how far from a vertical its cable may rise before it arrives level
@@ -82,7 +103,10 @@ class Outcome:
 def families(project: Project) -> list[str]:
     cfg = project.advisor_config
     plain = [f for f in (cfg.family_priorities or FAMILIES) if f in FAMILIES and f not in LOADED]
-    return plain + (list(LOADED) if cfg.components else [])  # the option decides on the designs with components
+    if not cfg.components:
+        return plain
+    # every chosen antenna also with each kind of component, so that a V dipole stays a V dipole
+    return plain + [templates.variant_name(f, k) for f in plain if f in templates.LOADABLE for k in templates.KINDS]
 
 
 def band_weights(project: Project) -> dict[int, float]:
@@ -138,12 +162,12 @@ def bounds(project: Project, family: str) -> list[tuple[float, float]]:
     low, high = np.min(points, axis=0), np.max(points, axis=0) + 0.01
     top = max([z.max_height_m for z in project.constraints.zones]
               + [a.xyz[2] + a.max_mast_add_m for a in project.constraints.anchors])
-    bottom = 0.5 if family in VERTICALS else project.advisor_config.min_wire_height_m
+    bottom = 0.5 if base_of(family) in VERTICALS else project.advisor_config.min_wire_height_m
     sites = len([a for a in project.constraints.anchors if a.allow_feedpoint])
     return [(float(low[0]), float(high[0])), (float(low[1]), float(high[1])), (bottom, max(top, bottom + 0.1)),
             (-float(max(sites, 1)), float(sites))] \
         + [(p.low, p.high) for name, p in templates.TEMPLATES[family].params.items() if name != "q_factor"] \
-        + ([(0.0, MAX_SIDE_M)] if family in VERTICALS else [])
+        + ([(0.0, MAX_SIDE_M)] if base_of(family) in VERTICALS else [])
 
 
 def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, float], Antenna]:
@@ -156,17 +180,17 @@ def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, floa
     values = dict(zip(searched, (float(v) for v in x[4:4 + len(searched)]), strict=True))
     if family in LOADED:  # the Q of a component is an assumption of the user, not something to optimise
         values["q_factor"] = getattr(project.advisor_config, LOADED[family])
-    for name in ("radials", "elements", "rings", "traps"):
+    for name in ("radials", "elements", "rings", "traps", "wires"):
         if name in values:
             values[name] = float(round(values[name]))
-    if family in RATIOS:
-        values["ratio"] = min(RATIOS[family], key=lambda r: abs(r - values["ratio"]))
+    if base_of(family) in RATIOS:
+        values["ratio"] = min(RATIOS[base_of(family)], key=lambda r: abs(r - values["ratio"]))
     if family == "delta_loop":
         values["elements"] = 1.0  # a single loop here; arrays are for the editor
     values = {k: round(v, 2) for k, v in values.items()}
     position = np.round(position, 2)
     antenna = templates.build(family, tuple(position), **values)
-    if family in VERTICALS:
+    if base_of(family) in VERTICALS:
         values["cable_side_m"] = round(float(x[4 + len(searched)]), 2)
     return position, values, antenna
 
@@ -191,7 +215,8 @@ def trap_guess(project: Project, family: str) -> dict[str, float] | None:
     to the search); the tail carries the lowest band. None when there are fewer than three bands.
     """
     bands = sorted(project.advisor_config.target_bands_m)
-    if family not in ("multitrap_dipole", "multitrap_vertical") or len(bands) < 3:
+    variant = family.endswith("+multitrap")
+    if not (variant or family in ("multitrap_dipole", "multitrap_vertical")) or len(bands) < 3:
         return None
     if len(bands) > templates.MAX_TRAPS + 1:  # spread the traps over the bands
         picks = np.linspace(0, len(bands) - 1, templates.MAX_TRAPS + 1).round().astype(int)
@@ -207,9 +232,151 @@ def trap_guess(project: Project, family: str) -> dict[str, float] | None:
     return guess
 
 
+def is_multitrap(family: str) -> bool:
+    return family.endswith("+multitrap") or family in ("multitrap_dipole", "multitrap_vertical")
+
+
+def trap_bands(project: Project) -> list[int]:
+    """The bands that the sections of a multi-trap design are cut for, highest frequency first."""
+    bands = sorted(project.advisor_config.target_bands_m)
+    if len(bands) > templates.MAX_TRAPS + 1:
+        picks = np.linspace(0, len(bands) - 1, templates.MAX_TRAPS + 1).round().astype(int)
+        bands = [bands[i] for i in picks]
+    return bands
+
+
+class _CoverageCost:
+    """The excess of the SWR over a little inside the limit, summed over the bands, of a design with some of its values
+    replaced. A class so that a process pool can pickle it."""
+
+    def __init__(self, project: Project, family: str, start: np.ndarray, columns: list[int], executable: str):
+        self.project, self.family, self.start, self.columns = project, family, start, columns
+        self.executable = "pynec-inline" if executable == "pynec" else executable  # the pool workers are processes already
+        self.goal = 0.8 * project.advisor_config.max_swr
+
+    def __call__(self, values: np.ndarray) -> float:
+        vector = self.start.copy()
+        vector[self.columns] = values
+        position, found, antenna = decode(self.project, self.family, vector)
+        if violation(self.project, antenna, self.project.advisor_config.min_wire_height_m) > 0:
+            return INFEASIBLE
+        try:
+            trial = with_antenna(self.project, antenna, route(self.project, found, position))
+            scores = assess(trial, "tuning", self.executable)
+        except (ValueError, EngineError):
+            return INFEASIBLE
+        return float(sum(np.log(max(min(b.swr, 100.0) / self.goal, 1.0)) ** 2 for b in scores))
+
+
+DISCRETE = ("radials", "elements", "rings", "traps", "wires", "ratio", "q_factor")
+
+
+def needs_coverage(family: str) -> bool:
+    """Designs with components are tuned until they work on every band, as a builder does by trimming them."""
+    return "+" in family or family in LOADED
+
+
+def tune_coverage(project: Project, family: str, x: np.ndarray, executable: str, evaluations: int = 300,
+                  mapper=map, progress=None, seed: int = 1) -> np.ndarray:
+    """Adjust a design with components for all the bands together, with a global search.
+
+    The SWR of a design with traps, coils, capacitors or hats is rugged in every one of its values (a trap does not
+    isolate what lies beyond it completely, a section cut for one band moves the others), so a local search stops in the
+    first dip. Differential evolution (Storn and Price 1997) over a box around the first guess finds designs that work on
+    every band, as cutting sections and trimming capacitors does by hand. For a multi-trap design the values are the
+    sections, the tail, the inductance and the resonance of each trap. Only the excess over 0.8 of the SWR limit counts, so
+    a band that is good enough is not pushed further at the cost of another one, and the search stops as soon as every
+    band is inside.
+    """
+    names = [n for n in templates.TEMPLATES[family].params if n != "q_factor"]
+    limits = np.array(bounds(project, family))
+    start = np.array(x, float)
+    if is_multitrap(family):
+        traps = len(trap_bands(project)) - 1
+        start[4 + names.index("traps")] = traps
+        wanted = [*[f"section_{k}_m" for k in range(1, traps + 1)], "tail_m", "l_uh",
+                  *[f"f_trap_{k}_mhz" for k in range(1, traps + 1)]]
+    else:
+        wanted = [n for n in names if n not in DISCRETE]
+    columns = [4 + names.index(n) for n in wanted]
+    # a box around the guess: lengths vary by a factor of two, traps resonate within 25 % of their band
+    box = []
+    for n, c in zip(wanted, columns, strict=True):
+        wide = (0.75, 1.25) if n.startswith("f_trap") else (0.5, 2.0)
+        low, high = max(limits[c][0], wide[0] * start[c]), min(limits[c][1], wide[1] * start[c])
+        if n == "l_uh" and is_multitrap(family):
+            high = min(high, 6.0)
+        box.append((min(low, high), max(low, high)))
+    first = np.clip(start[columns], [lo for lo, _ in box], [hi for _, hi in box])
+    cost = _CoverageCost(project, family, start, columns, executable)
+    popsize, dims = 6, len(columns)
+    reports = 0
+
+    def stop(intermediate_result) -> bool:
+        nonlocal reports
+        reports += 1
+        if progress:
+            progress(f"tuning the components, step {reports}")
+        return intermediate_result.fun <= 0.0
+
+    best = start.copy()
+    best[columns] = first
+    try:
+        fit = differential_evolution(cost, box, x0=first, seed=seed, popsize=popsize, polish=False, tol=0.0, atol=0.0,
+                                     init="sobol", maxiter=max(2, evaluations // (popsize * dims)), callback=stop,
+                                     workers=mapper, updating="deferred")
+    except BrokenProcessPool:  # the solver crashed in a worker: keep the design as it was
+        return best
+    if fit.fun <= cost(first):
+        best[columns] = fit.x
+    return best
+
+
+# the elements of a fan and the part of a wavelength each one is cut to
+FANS = {"multiband_fan": ("length_{}_m", 0.5), "fan_vertical": ("height_{}_m", 0.25)}
+
+
+def fan_guess(project: Project, family: str) -> dict[str, float] | None:
+    """A first guess for a multi-band fan: one element per band, 0.95 of a half wave (a quarter wave for a vertical)
+    long, longest first."""
+    bands = sorted(project.advisor_config.target_bands_m, reverse=True)
+    if family not in FANS or len(bands) < 3:
+        return None
+    name, fraction = FANS[family]
+    if len(bands) > templates.MAX_FAN:
+        picks = np.linspace(0, len(bands) - 1, templates.MAX_FAN).round().astype(int)
+        bands = [bands[i] for i in picks]
+    guess = {"elements": float(len(bands))}
+    for k, band in enumerate(bands, 1):
+        guess[name.format(k)] = 0.95 * 299.792458 * fraction / (sum(BANDS[band]) / 2)
+    return guess
+
+
+def yagi_guess(project: Project, family: str) -> dict[str, float] | None:
+    """A first guess for a multi-band Yagi: per band a driven element (0.95 of a half wave), a reflector 5 % longer
+    than a half wave and 0.15 wavelength behind it; the lowest band comes first."""
+    bands = sorted(project.advisor_config.target_bands_m, reverse=True)
+    if family != "multiband_yagi" or len(bands) < 2:
+        return None
+    if len(bands) > templates.MAX_FAN:
+        picks = np.linspace(0, len(bands) - 1, templates.MAX_FAN).round().astype(int)
+        bands = [bands[i] for i in picks]
+    guess = {"elements": float(len(bands))}
+    for k, band in enumerate(bands, 1):
+        half_wave = 299.792458 / 2 / (sum(BANDS[band]) / 2)
+        guess[f"driven_{k}_m"] = 0.95 * half_wave
+        guess[f"reflector_{k}_m"] = 1.05 * half_wave
+        guess[f"spacing_{k}_m"] = 0.15 * 2 * half_wave
+    return guess
+
+
+def band_guess(project: Project, family: str) -> dict[str, float] | None:
+    return trap_guess(project, family) or fan_guess(project, family) or yagi_guess(project, family)
+
+
 def near_guess(project: Project, family: str, x: np.ndarray, rng: np.random.Generator, spread: float) -> np.ndarray:
     """``x`` with the template parameters of the band-based guess, each scaled by up to ``spread`` either way."""
-    guess = trap_guess(project, family)
+    guess = band_guess(project, family)
     if guess is None:
         return x
     limits = np.array(bounds(project, family))
@@ -217,14 +384,14 @@ def near_guess(project: Project, family: str, x: np.ndarray, rng: np.random.Gene
     out = np.array(x, float)
     for name, value in guess.items():
         column = 4 + names.index(name)
-        factor = 1.0 if name == "traps" else 1 + rng.uniform(-spread, spread)
+        factor = 1.0 if name in ("traps", "elements") else 1 + rng.uniform(-spread, spread)
         out[column] = np.clip(value * factor, *limits[column])
     return out
 
 
 def seeded(project: Project, family: str, start: np.ndarray) -> np.ndarray:
     """``start`` with its first rows near the band-based guess (the first one exactly on it)."""
-    if trap_guess(project, family) is None:
+    if band_guess(project, family) is None:
         return start
     rng = np.random.default_rng(0)
     out = np.array(start, float)
@@ -436,7 +603,14 @@ def search(project: Project, workers: int | None = None, executable: str | None 
                 continue
             check_cancel()
             report(f"{name}: checking the best design")
-            for x in _finalists(result):  # the next best design when the best fails the detailed check
+            finalists = _finalists(result)
+            if needs_coverage(family) and len(project.advisor_config.target_bands_m) >= 2:
+                tuned = tune_coverage(project, family, result.x, executable,
+                                      TUNING[cfg.effort] if is_multitrap(family) else TUNING[cfg.effort] // 4,
+                                   pool.map if pool else map,
+                                   lambda text, name=name: (check_cancel(), report(f"{name}: {text}", 0)))
+                finalists.insert(0, tuned)
+            for x in finalists:  # the next best design when the best fails the detailed check
                 check_cancel()
                 candidate = _verify(project, family, x, executable, pool.map if pool else map)
                 if not isinstance(candidate, str):

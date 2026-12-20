@@ -44,6 +44,36 @@ Implemented (M1, subject to the status above):
     feed lines of the real one (about 10 ohm, as the sources say, so it needs a 4:1 balun); the Beverage is
     terminated by a resistor to a stake 0.15 m above the ground, not into the earth, and it is a receiving antenna:
     its low efficiency is meant. Spiderweb is not included: I found no construction details to build it from.
+  - Multi-band wire antennas (an idea from the OfficinaHF catalogue): `multiband_fan` (3 to 6 dipoles on one feedpoint, one
+    per band), `doublet` (centre-fed, open-wire line, for a tuner), `folded_dipole`, `t2fd` (folded dipole with a
+    resistor in the top wire, 6:1 transformer, broadband) and `end_fed_counterpoise` (W3EDP arrangement). The
+    `trap_dipole` defaults are a W3DZZ (20.4 uH traps at 7.05 MHz); with ideal traps in NEC-2 the lengths of a page
+    that gives 9.57 m + 6.71 m per side resonate 8 % high, so the defaults (10.3 m + 8.0 m) were tuned on this model.
+    The Advisor starts the fan from one half-wave element per band.
+  - Loaded variants: for `dipole`, `dipole_inv_v`, `dipole_v`, `sloper`, `ocf_windom`, `efhw`, `vertical_radials` and
+    `ground_plane` the Advisor option for components tries the same shape with `+coil`, `+cap`, `+trap`, `+multitrap`
+    (a trap at the end of each section, one per band), `+hat` and `+linear` (the end of each arm folded back on itself). The components are lumped loads on the arms. The
+    multi-trap variant is seeded with one section per band. Every variant with components is then tuned with a
+    global search (differential evolution) on the excess SWR of all the bands, which also moves the resonance of
+    each trap, until every band is inside the limit or the budget (1500 / 2500 / 4000 evaluations for a multi-trap design, a quarter of that for the other variants; quick / normal /
+    thorough) is spent. It does not always reach every band, but on 40/20/15/10 m a V dipole with traps got all four bands under SWR 3 (1.8, 2.4,
+    2.0, 2.9 in the 1500-evaluation run). The tuning runs in the process of each worker with the segmentation of the final check:
+    a trap is so narrow that the coarse "draft" segmentation moved its band out of place.
+  - More families (same source): `cage_dipole` (a cage of wires as one wire of the equivalent diameter,
+    r_eq = (n r a^(n-1))^(1/n), Balanis), `bobtail` (three verticals half a wave apart joined at the top; the published
+    tapped coil and capacitor at the foot are replaced by a series capacitor and a transformer, an approximation that
+    gives SWR 1.2 at 14.2 MHz in NEC-2), `inverted_l`, `t_vertical`, `ef_vertical` (wire or rod with a 49:1 unun and short
+    radials), `fan_vertical` (one quarter-wave wire per band), `multiband_yagi` (fan of driven dipoles with a reflector
+    per band on one boom), `x_beam` (two bent elements) and `stub_vertical` (two parallel wires joined at the top, an
+    optional capacitor for the second band), `linear_vertical` (a shorted two-wire stub as a loading coil),
+    `terminated_vertical` (folded vertical closed through a resistor, 3.4:1 unun), `cobra` (doublet with ribbon legs, modelled
+    as one wire of the equivalent diameter of three wires) and `butterfly` (the broadband terminated bow-tie; with the page's
+    13.7 m arms, 1 kohm and 16:1 it gives SWR 1.3 to 2.7 from 3.6 to 28.5 MHz). 
+    Not modelled from that catalogue: the Spiderbeam (its drivers are joined by phasing lines and the project has one
+    feedpoint; `multiband_yagi` is the nearest), slinky and helical antennas, bazooka/double bazooka, Sterba curtain,
+    T3FD, Cliff Dweller, G5GI, the EH Star, CFA and the "variable permeability" nano antenna (no published geometry
+    that NEC-2 can model), the commercial products whose internal values are unknown and every antenna that needs a
+    different coil or stub setting per band (tapped coils, Buddipole): the Advisor gives one design a single set of values.
   - The Antenna Advisor tries dipole, V dipole, inverted V, sloper, fan dipole, G5RV, EFHW, off-centre fed, random
     wire, delta loop, horizontal loop, vertical with radials, ground plane and the 2-3 element beam; the other
     templates are for the editor.
@@ -276,7 +306,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run on Python 3.12 with PyNEC 2.4.1: 298 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 509 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |

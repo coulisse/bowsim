@@ -118,7 +118,11 @@ PRESETS = {
     "draft": PresetSpec(10, 6, 0.5, False, 3, 5.0),
     "balanced": PresetSpec(16, 10, 1.5, True, 3, 5.0, 15.0, 5000.0),
     "high_accuracy": PresetSpec(25, 15, 3.0, True, 11, 2.0, 5.0, 15000.0),
+    # internal, for tuning loops: the segmentation of "balanced" without the objects (a trap is so narrow that the
+    # coarse segmentation of "draft" moves its band by more than the band is wide)
+    "tuning": PresetSpec(16, 6, 0.5, False, 3, 5.0),
 }
+INTERNAL_PRESETS = ("tuning",)
 
 
 def band_frequencies(band: int, preset: str, limits: dict[int, tuple[float, float]] | None = None) -> list[float]:

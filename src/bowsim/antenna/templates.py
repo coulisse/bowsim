@@ -159,7 +159,7 @@ def _vertical(o, p, family="vertical_radials"):
     for i in range(n):
         points[f"r{i + 1}"] = o + p["radial_length_m"] * _dir(p["azimuth_deg"] + i * 360 / n, p["radial_droop_deg"])
         wires.append((f"radial{i + 1}", "feed", f"r{i + 1}"))
-    return _antenna(family, points, wires, "radiator", counterpoise="wires",
+    return _antenna(family, points, wires, "radiator", counterpoise="wires", ratio=p.get("ratio", 1.0),
                     tension=None, diameter=25.0, material="aluminium")
 
 
@@ -191,6 +191,295 @@ def _g5rv(o, p):
     points = {"feed": o, "a": o + half * _dir(p["azimuth_deg"]), "b": o + half * _dir(p["azimuth_deg"] + 180)}
     line = MatchingLine(z0_ohm=p["line_z0_ohm"], length_m=p["line_length_m"], velocity_factor=p["line_vf"])
     return _antenna("g5rv", points, [("left", "feed", "b"), ("right", "feed", "a")], "right", matching_line=line)
+
+
+MAX_FAN = 6
+
+
+def _multiband_fan(o, p):
+    """Several dipoles of different lengths on one feedpoint, fanned out so that they do not touch.
+
+    Each one is resonant on its own band; the others hang open (the usual multi-band fan dipole).
+    """
+    count = min(max(round(p["elements"]), 3), MAX_FAN)
+    points, wires = {"feed": o}, []
+    for i in range(1, count + 1):
+        droop = p["droop_deg"] + (i - 1) * p["spread_deg"]
+        for side, az in (("right", 0), ("left", 180)):
+            points[f"{side}{i}"] = o + p[f"length_{i}_m"] / 2 * _dir(p["azimuth_deg"] + az, droop)
+            wires.append((f"{side}{i}", "feed", f"{side}{i}"))
+    return _antenna("multiband_fan", points, wires, "right1")
+
+
+def _doublet(o, p):
+    """A centre-fed doublet on open-wire (ladder) line, to be matched by a tuner at the shack."""
+    half = p["length_m"] / 2
+    points = {"feed": o, "a": o + half * _dir(p["azimuth_deg"]), "b": o + half * _dir(p["azimuth_deg"] + 180)}
+    line = MatchingLine(z0_ohm=p["line_z0_ohm"], length_m=p["line_length_m"], velocity_factor=p["line_vf"])
+    return _antenna("doublet", points, [("left", "feed", "b"), ("right", "feed", "a")], "right", matching_line=line)
+
+
+def _folded(family, o, p, terminated):
+    """A folded dipole in a vertical plane; ``terminated`` opens the top wire at its middle for a resistor (T2FD)."""
+    u, up = _dir(p["azimuth_deg"]), np.array([0.0, 0.0, 1.0])
+    half, height = p["length_m"] / 2, p["height_m"]
+    points = {"feed": o, "bl": o - half * u, "br": o + half * u, "tl": o - half * u + height * up,
+              "tr": o + half * u + height * up}
+    wires = [("bottom_left", "feed", "bl"), ("bottom_right", "feed", "br"), ("end_left", "bl", "tl"),
+             ("end_right", "br", "tr")]
+    loads = []
+    top = o + height * up
+    if terminated:
+        points["ml"], points["mr"] = top - 0.05 * u, top + 0.05 * u
+        wires += [("top_left", "tl", "ml"), ("top_right", "mr", "tr"), ("termination", "ml", "mr")]
+        loads = [LumpedLoad(id="termination_r", type="resistor", conductor_id="termination", position_norm=0.5,
+                            r_ohm=p["termination_ohm"])]
+    else:
+        points["mid"] = top
+        wires += [("top_left", "tl", "mid"), ("top_right", "mid", "tr")]
+    return _antenna(family, points, wires, "bottom_right", ratio=p["ratio"], tension=None, loads=loads)
+
+
+def _folded_dipole(o, p):
+    return _folded("folded_dipole", o, p, False)
+
+
+def _t2fd(o, p):
+    return _folded("t2fd", o, p, True)
+
+
+def _end_fed_counterpoise(o, p):
+    """A long wire fed at its end against a short counterpoise wire (the W3EDP arrangement), for a tuner."""
+    u = _dir(p["azimuth_deg"])
+    points = {"feed": o, "end": o + p["length_m"] * _dir(p["azimuth_deg"], p["droop_deg"]),
+              "poise": o - p["counterpoise_m"] * u}
+    return _antenna("end_fed_counterpoise", points, [("wire", "feed", "end"), ("counterpoise", "feed", "poise")],
+                    "wire", counterpoise="none", tension=None)
+
+
+def cage_equivalent_diameter_mm(wires: int, wire_mm: float, cage_mm: float) -> float:
+    """Diameter of the single wire that has the same radius of the field as a cage of ``wires`` parallel wires
+    on a circle of diameter ``cage_mm``: r_eq = (n r a^(n-1))^(1/n) (Balanis, Antenna Theory, the equivalent
+    radius of a bundle; valid while the cage is small against the wavelength)."""
+    r, a = wire_mm / 2, cage_mm / 2
+    return 2 * (wires * r * a ** (wires - 1)) ** (1 / wires)
+
+
+def _cage_dipole(o, p):
+    """A dipole made of a cage of wires, modelled as one wire of the equivalent diameter (broader bandwidth)."""
+    diameter = cage_equivalent_diameter_mm(round(p["wires"]), p["wire_mm"], p["cage_mm"])
+    half = p["length_m"] / 2
+    u = _dir(p["azimuth_deg"])
+    points = {"feed": o, "a": o + half * u, "b": o - half * u}
+    return _antenna("cage_dipole", points, [("left", "feed", "b"), ("right", "feed", "a")], "right",
+                    tension=None, diameter=round(diameter, 2))
+
+
+def _bobtail(o, p):
+    """Bobtail curtain: three vertical wires half a wavelength apart, joined at the top by a horizontal wire.
+
+    Only the middle one is fed (at its foot); the outer feet hang free. Radiation is broadside to the plane. The foot
+    is a high, inductive impedance, which the published design matches with a tapped coil and a capacitor: here a
+    series capacitor and a transformer stand for that network (an approximation of it, not a copy).
+    """
+    u = _dir(p["azimuth_deg"])
+    up = np.array([0.0, 0.0, 1.0])
+    h, s = p["height_m"], p["spacing_m"]
+    points = {"feed": o, "top": o + h * up, "tip_top_a": o + h * up + s * u, "tip_top_b": o + h * up - s * u,
+              "tip_foot_a": o + s * u + p["foot_m"] * up, "tip_foot_b": o - s * u + p["foot_m"] * up}
+    wires = [("middle", "feed", "top"), ("beam_a", "top", "tip_top_a"), ("beam_b", "top", "tip_top_b"),
+             ("end_a", "tip_top_a", "tip_foot_a"), ("end_b", "tip_top_b", "tip_foot_b")]
+    match = LumpedLoad(id="match_c", type="capacitor", conductor_id="middle", position_norm=0.02, c_pf=p["match_c_pf"],
+                       q_factor=500.0)
+    return _antenna("bobtail", points, wires, "middle", counterpoise="none", tension=None, ratio=p["ratio"],
+                    loads=[match])
+
+
+def _inverted_l(o, p):
+    """A vertical wire bent over at the top into a horizontal one, with radials at the foot."""
+    base = _vertical(o, p, "inverted_l")
+    top = np.array(base.nodes[1].xyz)
+    end = top + p["top_m"] * _dir(p["azimuth_deg"] + 180)
+    nodes = [*base.nodes, Node(id="end", xyz=tuple(float(round(v, 4)) for v in end))]
+    conductors = [*base.conductors, Conductor(id="top_wire", **{"from": "top"}, to="end", diameter_mm=2.0,
+                                              material="copper", tension_n=40.0)]
+    return base.model_copy(update={"nodes": nodes, "conductors": conductors})
+
+
+def _t_vertical(o, p):
+    """A vertical wire with a horizontal wire at the top, to both sides (top loading), and radials."""
+    base = _vertical(o, p, "t_vertical")
+    top = np.array(base.nodes[1].xyz)
+    nodes, conductors = list(base.nodes), list(base.conductors)
+    for name, az in (("a", 90), ("b", -90)):
+        end = top + p["top_m"] * _dir(p["azimuth_deg"] + az)
+        nodes.append(Node(id=f"end_{name}", xyz=tuple(float(round(v, 4)) for v in end)))
+        conductors.append(Conductor(id=f"top_{name}", **{"from": "top"}, to=f"end_{name}", diameter_mm=2.0,
+                                    material="copper", tension_n=40.0))
+    return base.model_copy(update={"nodes": nodes, "conductors": conductors})
+
+
+def _ef_vertical(o, p):
+    """A vertical (a fishing rod or a wire) fed at the foot through an unun, against a few short radials."""
+    return _vertical(o, {**p, "radial_droop_deg": 0.0}, "ef_vertical")
+
+
+def _fan_vertical(o, p):
+    """Several vertical wires of different heights on one feedpoint, splayed out so that they do not touch."""
+    count = min(max(round(p["elements"]), 3), MAX_FAN)
+    points, wires = {"feed": o}, []
+    for i in range(1, count + 1):
+        tilt = radians(p["spread_deg"]) * (1 if i > 1 else 0)
+        az = p["azimuth_deg"] + (i - 1) * 360 / count
+        height = p[f"height_{i}_m"]
+        horizontal = np.array([sin(radians(az)), cos(radians(az)), 0.0])
+        points[f"tip{i}"] = o + height * (cos(tilt) * np.array([0.0, 0.0, 1.0]) + sin(tilt) * horizontal)
+        wires.append((f"element{i}", "feed", f"tip{i}"))
+    n = round(p["radials"])
+    for k in range(n):
+        points[f"r{k + 1}"] = o + p["radial_length_m"] * _dir(p["azimuth_deg"] + k * 360 / n, p["radial_droop_deg"])
+        wires.append((f"radial{k + 1}", "feed", f"r{k + 1}"))
+    return _antenna("fan_vertical", points, wires, "element1", counterpoise="wires", tension=None, diameter=3.0)
+
+
+def _multiband_yagi(o, p):
+    """A fan of driven dipoles on one feedpoint with a parasitic reflector for each band on a common boom.
+
+    Band k has a driven element, a reflector ``spacing_k_m`` behind it and the same tilt, so that the wires of
+    different bands do not touch. Fan-driven beams of this kind are real; their gain per band is what NEC says,
+    since the coupling between bands is not removed by any trap.
+    """
+    count = min(max(round(p["elements"]), 2), MAX_FAN)
+    u, across = _dir(p["azimuth_deg"]), p["azimuth_deg"] + 90
+    points, wires = {"driven_c": o}, []
+    for k in range(1, count + 1):
+        tilt = (k - 1) * p["spread_deg"]
+        for name, offset, length in (("driven", 0.0, p[f"driven_{k}_m"]),
+                                     ("reflector", -p[f"spacing_{k}_m"], p[f"reflector_{k}_m"])):
+            centre = o + offset * u
+            if name == "reflector":
+                points[f"reflector_{k}_c"] = centre
+            for side, az in (("a", across), ("b", across + 180)):
+                points[f"{name}_{k}_{side}"] = centre + length / 2 * _dir(az, tilt)
+                wires.append((f"{name}_{k}_{side}", "driven_c" if name == "driven" else f"reflector_{k}_c",
+                              f"{name}_{k}_{side}"))
+    return _antenna("multiband_yagi", points, wires, "driven_1_a", tension=None, diameter=12.0, material="aluminium")
+
+
+def _x_beam(o, p):
+    """Two bent elements whose bends meet in the middle (the X-Beam): the driven one opens forward, the reflector back."""
+    u, across = _dir(p["azimuth_deg"]), _dir(p["azimuth_deg"] + 90)
+    bend = radians(p["bend_deg"])
+    points, wires = {}, []
+    for name, sign, arm in (("driven", 1.0, p["driven_arm_m"]), ("reflector", -1.0, p["reflector_arm_m"])):
+        apex = o - p["gap_m"] * u if name == "reflector" else o
+        points[f"{name}_c"] = apex
+        for side, s_ in (("a", 1), ("b", -1)):
+            points[f"{name}_{side}"] = apex + arm * (cos(bend) * s_ * across + sin(bend) * sign * u)
+            wires.append((f"{name}_{side}", f"{name}_c", f"{name}_{side}"))
+    return _antenna("x_beam", points, wires, "driven_a", tension=None, diameter=20.0, material="aluminium")
+
+
+def _stub_vertical(o, p):
+    """A vertical made of two parallel wires joined at the top (a folded, shorted stub), fed between the foot of one
+    of them and the counterpoise; an optional capacitor in the other wire retunes it for a second band (c_pf = 0 is the
+    switch closed: the 20 m state; the published 8.5 pF is the other state). The base is a few hundred ohms
+    at resonance, so a transformer ratio is a parameter."""
+    across, up = _dir(p["azimuth_deg"] + 90), np.array([0.0, 0.0, 1.0])
+    foot = o - p["gap_m"] * across
+    points = {"feed": o, "tip_foot": foot, "top": o + p["height_m"] * up, "tip_top_foot": foot + p["height_m"] * up}
+    wires = [("base", "feed", "tip_foot"), ("radiator", "feed", "top"), ("stub", "top", "tip_top_foot"),
+             ("return", "tip_top_foot", "tip_foot")]
+    n = round(p["radials"])
+    for i in range(n):
+        points[f"r{i + 1}"] = foot + p["radial_length_m"] * _dir(p["azimuth_deg"] + 90 + (i + 0.5) * 360 / n)  # never along the base wire
+        wires.append((f"radial{i + 1}", "tip_foot", f"r{i + 1}"))
+    loads = []
+    if p["c_pf"] > 0.5:
+        loads = [LumpedLoad(id="band_c", type="capacitor", conductor_id="radiator", position_norm=0.05,
+                            c_pf=p["c_pf"], q_factor=500.0)]
+    return _antenna("stub_vertical", points, wires, "base", position=0.0, counterpoise="wires", tension=None,
+                    diameter=3.0, loads=loads, ratio=p["ratio"])
+
+
+def _linear_vertical(o, p):
+    """A vertical with a linear load: a stretch of the radiator is a shorted two-wire stub, which acts as a coil.
+
+    The lower radiator goes up the first wire of the stub, the wires are joined at the top of the stub, and the
+    upper radiator continues from the foot of the second wire, jogging outwards so that it passes the stub at the
+    same distance as its wires are apart.
+    """
+    side, up = _dir(p["azimuth_deg"] + 90), np.array([0.0, 0.0, 1.0])
+    low, stub, gap = p["lower_m"], p["stub_m"], p["stub_gap_m"]
+    points = {"feed": o, "tip_a1": o + low * up, "tip_a2": o + (low + stub) * up,
+              "tip_b2": o + (low + stub) * up + gap * side, "tip_b1": o + low * up + gap * side,
+              "tip_jog": o + low * up + 2 * gap * side, "top": o + (low + p["upper_m"]) * up + 2 * gap * side}
+    wires = [("lower", "feed", "tip_a1"), ("stub_a", "tip_a1", "tip_a2"), ("stub_short", "tip_a2", "tip_b2"),
+             ("stub_b", "tip_b2", "tip_b1"), ("jog", "tip_b1", "tip_jog"), ("upper", "tip_jog", "top")]
+    n = round(p["radials"])
+    for i in range(n):
+        points[f"r{i + 1}"] = o + p["radial_length_m"] * _dir(p["azimuth_deg"] + i * 360 / n)
+        wires.append((f"radial{i + 1}", "feed", f"r{i + 1}"))
+    return _antenna("linear_vertical", points, wires, "lower", counterpoise="wires", tension=None, diameter=3.0)
+
+
+def _terminated_vertical(o, p):
+    """A folded vertical whose return wire ends in a resistor at the base (the terminated, broadband vertical).
+
+    A resistor takes the current that returns on the folded wire, so the standing wave is damped and the match
+    holds over several bands, at the price of the power the resistor burns.
+    """
+    side, up = _dir(p["azimuth_deg"] + 90), np.array([0.0, 0.0, 1.0])
+    points = {"feed": o, "top": o + p["height_m"] * up, "tip_top_return": o + p["height_m"] * up + p["spacing_m"] * side,
+              "tip_foot_return": o + p["spacing_m"] * side}
+    wires = [("radiator", "feed", "top"), ("fold", "top", "tip_top_return"),
+             ("return", "tip_top_return", "tip_foot_return"), ("termination", "tip_foot_return", "feed")]
+    n = round(p["radials"])
+    for i in range(n):
+        points[f"r{i + 1}"] = o + p["radial_length_m"] * _dir(p["azimuth_deg"] - 90 + (i + 0.5) * 180 / n)
+        wires.append((f"radial{i + 1}", "feed", f"r{i + 1}"))
+    load = LumpedLoad(id="termination_r", type="resistor", conductor_id="termination", position_norm=0.5,
+                      r_ohm=p["termination_ohm"])
+    return _antenna("terminated_vertical", points, wires, "radiator", counterpoise="wires", tension=None,
+                    diameter=3.0, ratio=p["ratio"], loads=[load])
+
+
+def _cobra(o, p):
+    """The Cobra: a doublet whose legs are three parallel wires in a flat ribbon, fed by ladder line for a tuner.
+
+    The ribbon is modelled as one wire of the equivalent diameter of three wires on a circle of the ribbon's width
+    (cage formula); a flat ribbon is not a circle, so this is an approximation, visible in the diameter it sets.
+    """
+    diameter = cage_equivalent_diameter_mm(3, p["wire_mm"], p["ribbon_mm"])
+    half = p["length_m"] / 2
+    u = _dir(p["azimuth_deg"])
+    points = {"feed": o, "a": o + half * u, "b": o - half * u}
+    line = MatchingLine(z0_ohm=p["line_z0_ohm"], length_m=p["line_length_m"], velocity_factor=p["line_vf"])
+    return _antenna("cobra", points, [("left", "feed", "b"), ("right", "feed", "a")], "right", matching_line=line,
+                    tension=None, diameter=round(diameter, 2))
+
+
+def _butterfly(o, p):
+    """The broadband butterfly (bow-tie) dipole: a closed loop in a vertical plane, fed at the top, with a resistor
+    in the bottom, so that the current that returns is dissipated and the match is broad."""
+    u, up = _dir(p["azimuth_deg"]), np.array([0.0, 0.0, 1.0])
+    gap, side, arm = p["gap_m"], p["side_m"], p["arm_m"]
+    drop = side / 2 - gap / 2
+    if arm <= drop:
+        raise ValueError("the arms are too short to reach the corners of the butterfly")
+    reach = sqrt(arm**2 - drop**2)
+    top, bottom = o, o - gap * up
+    points = {"feed": top, "ml": bottom - 0.05 * u, "mr": bottom + 0.05 * u}
+    for name, sign in (("l", -1), ("r", 1)):
+        points[f"top_{name}"] = top + sign * reach * u + drop * up
+        points[f"bottom_{name}"] = bottom + sign * reach * u - drop * up
+    wires = [("arm_top_left", "feed", "top_l"), ("arm_top_right", "feed", "top_r"),
+             ("side_left", "top_l", "bottom_l"), ("side_right", "top_r", "bottom_r"),
+             ("arm_bottom_left", "bottom_l", "ml"), ("arm_bottom_right", "bottom_r", "mr"),
+             ("termination", "ml", "mr")]
+    load = LumpedLoad(id="termination_r", type="resistor", conductor_id="termination", position_norm=0.5,
+                      r_ohm=p["termination_ohm"])
+    return _antenna("butterfly", points, wires, "arm_top_right", ratio=p["ratio"], tension=None, loads=[load])
 
 
 def _beverage(o, p):
@@ -348,6 +637,11 @@ def _trap_dipole(o, p):
 MAX_TRAPS = 4
 
 
+def _trap_length(p) -> float:
+    traps = min(max(round(p["traps"]), 2), MAX_TRAPS)
+    return sum(p[f"section_{k}_m"] for k in range(1, traps + 1)) + p["tail_m"]
+
+
 def _trap_chain(p, conductor: str, name: str) -> tuple[float, list[LumpedLoad]]:
     """Traps in series along one wire: the length of the wire and a trap at the end of each of the first sections.
 
@@ -355,7 +649,7 @@ def _trap_chain(p, conductor: str, name: str) -> tuple[float, list[LumpedLoad]]:
     """
     traps = min(max(round(p["traps"]), 2), MAX_TRAPS)
     sections = [p[f"section_{k}_m"] for k in range(1, traps + 1)]
-    total = sum(sections) + p["tail_m"]
+    total = _trap_length(p)
     loads, reach = [], 0.0
     for k, section in enumerate(sections, 1):
         reach += section
@@ -468,6 +762,53 @@ TEMPLATES: dict[str, Template] = {
         _t("dipole_v", _dipole_v, length_m=(20.0, 3, 160, "m"), rise_deg=(30, 0, 60, "deg")),
         _t("vertical_dipole", _vertical_dipole, length_m=(10.1, 2, 80, "m")),
         _t("sloper", _sloper, length_m=(20.2, 3, 160, "m"), slope_deg=(45, 10, 80, "deg")),
+        _t("multiband_fan", _multiband_fan, elements=(6, 3, 6, ""), length_1_m=(36.9, 1.5, 160, "m"), length_2_m=(20.1, 1.5, 160, "m"), length_3_m=(10.06, 1.5, 160, "m"), length_4_m=(7.78, 1.5, 160, "m"), length_5_m=(6.76, 1.5, 160, "m"), length_6_m=(4.93, 1.5, 160, "m"),
+           droop_deg=(15, 0, 45, "deg"), spread_deg=(10, 4, 20, "deg")),
+        _t("doublet", _doublet, length_m=(30.0, 8, 80, "m"), line_length_m=(7.0, 2, 30, "m"),
+           line_z0_ohm=(450, 300, 600, "ohm"), line_vf=(0.95, 0.5, 1, "")),
+        _t("folded_dipole", _folded_dipole, length_m=(20.0, 3, 80, "m"), height_m=(0.3, 0.1, 1.0, "m"),
+           ratio=(4, 1, 9, ":1")),
+        _t("t2fd", _t2fd, length_m=(18.0, 5, 60, "m"), height_m=(0.9, 0.3, 3, "m"), ratio=(6, 1, 12, ":1"),
+           termination_ohm=(390, 100, 1000, "ohm")),
+        _t("end_fed_counterpoise", _end_fed_counterpoise, length_m=(25.6, 5, 90, "m"),
+           counterpoise_m=(5.18, 1, 30, "m"), droop_deg=(10, -60, 60, "deg")),
+        _t("cage_dipole", _cage_dipole, length_m=(20.0, 3, 160, "m"), wires=(3, 2, 8, ""),
+           wire_mm=(2.0, 0.5, 10, "mm"), cage_mm=(300, 50, 1000, "mm")),
+        _t("bobtail", _bobtail, height_m=(5.0, 1, 15, "m"), spacing_m=(10.0, 2, 40, "m"),
+           foot_m=(0.5, 0.2, 3, "m"), match_c_pf=(16, 5, 300, "pF"), ratio=(6, 1, 16, ":1")),
+        _t("inverted_l", _inverted_l, height_m=(6.0, 2, 30, "m"), top_m=(4.2, 1, 40, "m"), radials=(4, 2, 16, ""),
+           radial_length_m=(10.0, 1, 40, "m"), radial_droop_deg=(0, 0, 60, "deg")),
+        _t("t_vertical", _t_vertical, height_m=(7.0, 2, 30, "m"), top_m=(2.5, 1, 20, "m"), radials=(4, 2, 16, ""),
+           radial_length_m=(10.0, 1, 40, "m"), radial_droop_deg=(0, 0, 60, "deg")),
+        _t("ef_vertical", _ef_vertical, height_m=(9.0, 2, 30, "m"), ratio=(49, 16, 81, ":1"), radials=(2, 1, 8, ""),
+           radial_length_m=(5.0, 1, 40, "m")),
+        _t("fan_vertical", _fan_vertical, elements=(5, 3, 6, ""), height_1_m=(10.4, 1, 30, "m"),
+           height_2_m=(5.2, 1, 30, "m"), height_3_m=(3.5, 1, 30, "m"), height_4_m=(2.6, 1, 30, "m"),
+           height_5_m=(1.7, 1, 30, "m"), height_6_m=(1.3, 1, 30, "m"), spread_deg=(10, 3, 25, "deg"),
+           radials=(4, 2, 16, ""), radial_length_m=(10.0, 1, 40, "m"), radial_droop_deg=(0, 0, 60, "deg")),
+        _t("multiband_yagi", _multiband_yagi, elements=(3, 2, 6, ""), driven_1_m=(10.0, 1, 40, "m"),
+           driven_2_m=(6.7, 1, 40, "m"), driven_3_m=(5.0, 1, 40, "m"), driven_4_m=(4.0, 1, 40, "m"),
+           driven_5_m=(3.5, 1, 40, "m"), driven_6_m=(3.0, 1, 40, "m"),
+           reflector_1_m=(10.6, 1, 40, "m"), reflector_2_m=(7.1, 1, 40, "m"), reflector_3_m=(5.3, 1, 40, "m"),
+           reflector_4_m=(4.2, 1, 40, "m"), reflector_5_m=(3.7, 1, 40, "m"), reflector_6_m=(3.2, 1, 40, "m"),
+           spacing_1_m=(3.1, 0.3, 15, "m"), spacing_2_m=(2.1, 0.3, 15, "m"), spacing_3_m=(1.6, 0.3, 15, "m"),
+           spacing_4_m=(1.3, 0.3, 15, "m"), spacing_5_m=(1.1, 0.3, 15, "m"), spacing_6_m=(1.0, 0.3, 15, "m"),
+           spread_deg=(6, 2, 15, "deg")),
+        _t("x_beam", _x_beam, driven_arm_m=(5.6, 1, 20, "m"), reflector_arm_m=(5.9, 1, 20, "m"),
+           bend_deg=(25, 5, 60, "deg"), gap_m=(0.4, 0.1, 3, "m")),
+        _t("stub_vertical", _stub_vertical, height_m=(4.86, 3.5, 12, "m"), gap_m=(0.68, 0.3, 2, "m"),
+           c_pf=(0.0, 0, 60, "pF"), ratio=(4, 1, 9, ":1"), radials=(4, 2, 16, ""),
+           radial_length_m=(5.0, 1, 40, "m")),
+        _t("linear_vertical", _linear_vertical, lower_m=(2.0, 0.3, 12, "m"), stub_m=(3.0, 0.3, 12, "m"),
+           stub_gap_m=(0.15, 0.1, 0.5, "m"), upper_m=(3.0, 0.3, 15, "m"), radials=(4, 2, 16, ""),
+           radial_length_m=(10.0, 1, 40, "m")),
+        _t("terminated_vertical", _terminated_vertical, height_m=(7.5, 2, 20, "m"), spacing_m=(0.4, 0.1, 2, "m"),
+           termination_ohm=(330, 50, 1000, "ohm"), ratio=(3.4, 1, 16, ":1"), radials=(4, 2, 16, ""),
+           radial_length_m=(5.0, 1, 40, "m")),
+        _t("cobra", _cobra, length_m=(42.7, 8, 90, "m"), wire_mm=(2.0, 0.5, 6, "mm"), ribbon_mm=(200, 50, 400, "mm"),
+           line_length_m=(12.0, 2, 40, "m"), line_z0_ohm=(450, 300, 600, "ohm"), line_vf=(0.95, 0.5, 1, "")),
+        _t("butterfly", _butterfly, side_m=(13.7, 3, 40, "m"), arm_m=(13.7, 3, 40, "m"), gap_m=(1.2, 0.3, 4, "m"),
+           termination_ohm=(1000, 100, 3000, "ohm"), ratio=(16, 1, 16, ":1")),
         _t("g5rv", _g5rv, length_m=(31.1, 10, 80, "m"), line_length_m=(10.36, 2, 30, "m"),
            line_z0_ohm=(300, 100, 600, "ohm"), line_vf=(0.85, 0.5, 1, "")),
         _t("delta_loop", _delta_loop, perimeter_m=(21.5, 8, 170, "m"), elements=(1, 1, 3, ""),
@@ -484,8 +825,8 @@ TEMPLATES: dict[str, Template] = {
            radial_length_m=(5.2, 1, 40, "m"), radial_droop_deg=(45, 0, 60, "deg")),
         _t("beverage", _beverage, length_m=(80.0, 20, 300, "m"), termination_ohm=(500, 100, 1000, "ohm"),
            ratio=(9, 1, 16, ":1")),
-        _t("trap_dipole", _trap_dipole, inner_m=(4.8, 1.5, 40, "m"), outer_m=(3.2, 0.3, 30, "m"),
-           l_uh=(10, 1, 100, "uH"), f_trap_mhz=(7.1, 1.8, 30, "MHz"), q_factor=(150, 10, 1000, "")),
+        _t("trap_dipole", _trap_dipole, inner_m=(10.3, 1.5, 40, "m"), outer_m=(8.0, 0.3, 30, "m"),
+           l_uh=(20.4, 1, 100, "uH"), f_trap_mhz=(7.05, 1.8, 30, "MHz"), q_factor=(150, 10, 1000, "")),
         _t("multitrap_dipole", _multitrap_dipole, traps=(3, 2, 4, ""), section_1_m=(2.4, 0.3, 30, "m"), section_2_m=(1.2, 0.3, 30, "m"),
            section_3_m=(1.5, 0.3, 30, "m"), section_4_m=(2.0, 0.3, 30, "m"), tail_m=(2.5, 0.3, 30, "m"),
            f_trap_1_mhz=(28.4, 1.8, 30, "MHz"), f_trap_2_mhz=(21.2, 1.8, 30, "MHz"), f_trap_3_mhz=(14.2, 1.8, 30, "MHz"),
@@ -521,6 +862,138 @@ TEMPLATES: dict[str, Template] = {
            reflector_spacing_m=(3.1, 0.5, 12, "m"), director_spacing_m=(2.6, 0.5, 12, "m")),
     )
 }
+
+
+# --- loaded variants of any simple antenna -------------------------------------------
+# A variant keeps the geometry of its base and adds components to its arms: a coil, a series capacitor, a trap,
+# several traps (one per band) or capacitive hats with a coil. The components are lumped loads, so the base wires
+# are not changed.
+
+# the template parameter that sets the length of the radiating part, and how many arms share it
+LOADABLE = {"dipole": ("length_m", 2), "dipole_inv_v": ("length_m", 2), "dipole_v": ("length_m", 2),
+            "sloper": ("length_m", 2), "ocf_windom": ("length_m", 2), "efhw": ("length_m", 1),
+            "vertical_radials": ("height_m", 1), "ground_plane": ("height_m", 1)}
+KINDS = {"coil": "coil", "cap": "capacitors", "trap": "trap", "multitrap": "traps for every band", "hat": "hats and coil",
+         "linear": "linear loading (ends folded back)"}
+# a linear load has no component, but every variant takes a Q setting; this one is not used by it
+Q_SETTING = {"coil": "coil_q", "cap": "capacitor_q", "trap": "trap_q", "multitrap": "trap_q", "hat": "coil_q",
+             "linear": "coil_q"}
+
+
+def variant_name(base: str, kind: str) -> str:
+    return f"{base}+{kind}"
+
+
+def _arms(antenna: Antenna) -> list[Conductor]:
+    """The radiating wires of a simple antenna: those that end free, not counting radials and hats."""
+    ends: dict[str, int] = {}
+    for c in antenna.conductors:
+        for node in (c.from_, c.to):
+            ends[node] = ends.get(node, 0) + 1
+    return [c for c in antenna.conductors if not c.id.startswith(("radial", "hat")) and c.to != "feed"
+            and ends[c.to] == 1]
+
+
+def _arm_loads(arm: Conductor, kind: str, p: dict[str, float]) -> list[LumpedLoad]:
+    q = p["q_factor"]
+    if kind in ("coil", "hat"):
+        return [LumpedLoad(id=f"coil_{arm.id}", type="coil", conductor_id=arm.id, position_norm=p["coil_pos"],
+                           l_uh=p["l_uh"], q_factor=q)]
+    if kind == "cap":
+        return [LumpedLoad(id=f"capacitor_{arm.id}", type="capacitor", conductor_id=arm.id,
+                           position_norm=p["cap_pos"], c_pf=p["c_pf"], q_factor=q)]
+    if kind == "trap":
+        spots = [(p["trap_pos"], p["f_trap_mhz"])]
+    else:  # a trap at the end of each section: the one nearest the feedpoint is for the highest band
+        return _trap_chain(p, arm.id, arm.id)[1]
+    return [LumpedLoad(id=f"trap_{k}_{arm.id}", type="trap", conductor_id=arm.id, position_norm=round(pos, 4),
+                       l_uh=p["l_uh"], q_factor=q, c_pf=round(trap_capacitance_pf(p["l_uh"], f), 2))
+            for k, (pos, f) in enumerate(spots, 1)]
+
+
+def _hats(antenna: Antenna, arms: list[Conductor], length_m: float) -> tuple[list[Node], list[Conductor]]:
+    """Two wires across each free end of an arm, level with the arm's end and at right angles to it."""
+    nodes = {n.id: np.array(n.xyz) for n in antenna.nodes}
+    new_nodes, new_wires = [], []
+    for arm in arms:
+        tip, root = nodes[arm.to], nodes[arm.from_]
+        along = (tip - root) * np.array([1.0, 1.0, 0.0])
+        across = (np.array([-along[1], along[0], 0.0]) / np.linalg.norm(along) if np.linalg.norm(along) > 1e-6
+                  else np.array([1.0, 0.0, 0.0]))
+        for k, sign in enumerate((1, -1), 1):
+            end = tip + sign * length_m * across
+            name = f"hat_{arm.to}{k}"
+            new_nodes.append(Node(id=name, xyz=tuple(float(round(v, 4)) for v in end)))
+            new_wires.append(Conductor(id=name, **{"from": arm.to}, to=name, diameter_mm=5.0, material="aluminium"))
+    return new_nodes, new_wires
+
+
+def _fold_backs(antenna: Antenna, arms: list[Conductor], gap_m: float, fold_m: float) -> tuple[list[Node], list[Conductor]]:
+    """The end of each arm turned back on itself: a wire ``gap_m`` above the end (to the side for a vertical arm) and then
+    ``fold_m`` back along the arm. The arm is electrically longer than it is wide, the usual linear loading."""
+    nodes = {n.id: np.array(n.xyz) for n in antenna.nodes}
+    new_nodes, new_wires = [], []
+    for arm in arms:
+        tip, root = nodes[arm.to], nodes[arm.from_]
+        along = (tip - root) / np.linalg.norm(tip - root)
+        side = np.array([0.0, 0.0, 1.0]) if abs(along[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        first, last = tip + gap_m * side, tip + gap_m * side - fold_m * along
+        for name, point in ((f"fold_{arm.to}1", first), (f"fold_{arm.to}2", last)):
+            new_nodes.append(Node(id=name, xyz=tuple(float(round(v, 4)) for v in point)))
+        for name, start, end in ((f"fold_{arm.to}a", arm.to, f"fold_{arm.to}1"),
+                                 (f"fold_{arm.to}b", f"fold_{arm.to}1", f"fold_{arm.to}2")):
+            new_wires.append(Conductor(id=name, **{"from": start}, to=end, diameter_mm=arm.diameter_mm,
+                                       material=arm.material))
+    return new_nodes, new_wires
+
+
+def _make_variant(base: str, kind: str) -> Template:
+    template = TEMPLATES[base]
+    length_param, _ = LOADABLE[base]
+    params = dict(template.params)
+    extra = {
+        "coil": {"l_uh": Param(30, 1, 300, "uH"), "coil_pos": Param(0.6, 0.15, 0.9, "")},
+        "cap": {"c_pf": Param(200, 10, 2000, "pF"), "cap_pos": Param(0.5, 0.15, 0.9, "")},
+        "trap": {"l_uh": Param(20.4, 1, 100, "uH"), "f_trap_mhz": Param(7.05, 1.8, 30, "MHz"),
+                 "trap_pos": Param(0.5, 0.1, 0.95, "")},
+        "multitrap": {"traps": Param(3, 2, MAX_TRAPS, ""), "l_uh": Param(1.0, 0.3, 30, "uH"),
+                      **{f"section_{k}_m": Param((2.4, 1.2, 1.5, 2.0)[k - 1], 0.3, 30, "m")
+                         for k in range(1, MAX_TRAPS + 1)},
+                      "tail_m": Param(2.5, 0.3, 30, "m"),
+                      **{f"f_trap_{k}_mhz": Param(round(28.4 / 2 ** (k - 1), 1), 1.8, 30, "MHz")
+                         for k in range(1, MAX_TRAPS + 1)}},
+        "hat": {"l_uh": Param(20, 1, 300, "uH"), "coil_pos": Param(0.6, 0.15, 0.9, ""),
+                "hat_m": Param(1.0, 0.3, 4, "m")},
+        "linear": {"fold_m": Param(1.0, 0.3, 6, "m"), "gap_m": Param(0.2, 0.1, 1.0, "m")},
+    }[kind]
+    params.update(extra)
+    params["q_factor"] = Param(150, 10, 1000, "")
+    if kind == "multitrap":  # the sections set the length of the arms
+        del params[length_param]
+
+    def build_variant(o: np.ndarray, p: dict[str, float]) -> Antenna:
+        base_values = {k: p[k] for k in template.params if k in p}
+        if kind == "multitrap":
+            base_values[length_param] = _trap_length(p) * LOADABLE[base][1]
+        antenna = template.build(o, base_values)
+        arms = _arms(antenna)
+        loads = [] if kind == "linear" else [x for arm in arms for x in _arm_loads(arm, kind, p)]
+        update: dict = {"lumped_loads": [*antenna.lumped_loads, *loads],
+                        "family": base}
+        if kind == "hat":
+            nodes, wires = _hats(antenna, arms, p["hat_m"])
+            update |= {"nodes": [*antenna.nodes, *nodes], "conductors": [*antenna.conductors, *wires]}
+        if kind == "linear":
+            nodes, wires = _fold_backs(antenna, arms, p["gap_m"], p["fold_m"])
+            update |= {"nodes": [*antenna.nodes, *nodes], "conductors": [*antenna.conductors, *wires]}
+        return antenna.model_copy(update=update)
+
+    return Template(variant_name(base, kind), params, build_variant)
+
+
+for _base in LOADABLE:
+    for _kind in KINDS:
+        TEMPLATES[variant_name(_base, _kind)] = _make_variant(_base, _kind)
 
 
 def build(name: str, position: tuple[float, float, float] = (0.0, 0.0, 10.0), **values: float) -> Antenna:

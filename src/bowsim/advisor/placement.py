@@ -104,9 +104,10 @@ def obstruction_error(project: Project, points: np.ndarray) -> float:
 
 
 VERTICALS = ("vertical_radials", "ground_plane", "hat_vertical", "trap_vertical", "loaded_vertical",
-             "multitrap_vertical")
+             "multitrap_vertical", "bobtail", "inverted_l", "t_vertical", "ef_vertical", "fan_vertical", "stub_vertical", "linear_vertical",
+             "terminated_vertical")
 MAST_NODE = {"directional": "driven_c", "moxon": "driven_c", "hexbeam": "driven_c", "cobweb": "feed",
-             "vertical_dipole": "feed"}
+             "vertical_dipole": "feed", "multiband_yagi": "driven_c", "x_beam": "driven_c"}
 
 
 def supported_nodes(antenna: Antenna, nodes: set[str]) -> set[str]:
@@ -121,8 +122,8 @@ def supported_nodes(antenna: Antenna, nodes: set[str]) -> set[str]:
     if antenna.family == "hat_dipole":  # the hat wires hang from the ends of the arms
         return {n for n in nodes if not n.startswith("hat")}
     if antenna.family in VERTICALS:
-        return {n for n in nodes if not (n.startswith(("r", "hat")) or n == "top")}
-    return nodes
+        return {n for n in nodes if not (n.startswith(("r", "hat", "tip")) or n == "top")}
+    return {n for n in nodes if not n.startswith("hat")}  # the ends of hats hang from the arms
 
 
 def violation(project: Project, antenna: Antenna, min_height_m: float) -> float:

@@ -12,6 +12,18 @@
   screens, with its settings scrolling.
 
 ### Added
+- New wire families in the editor and the Advisor: multi-band fan dipole (3 to 6 elements), doublet on ladder line,
+  folded dipole, T2FD and end-fed wire with counterpoise (W3EDP); the trap dipole starts as a W3DZZ.
+- "Also try designs with traps, coils, capacitors and hats" now builds those designs on the antennas that were
+  chosen: a V dipole is tried plain and with a coil, series capacitors, a trap, one trap per band, and hats with a
+  coil (it was adding unrelated antenna types). Every variant with components is tuned after the search with a global search (differential evolution,
+  run in parallel) over its values, the resonance of each trap included, until all the bands are inside the SWR limit
+  or the budget is spent; it can end with some bands still outside.
+- Linear loading as a variant of the same antennas (`+linear`): the end of each arm turns back along the arm.
+- More families from the OfficinaHF catalogue: cage dipole (one wire of the equivalent diameter), Bobtail curtain
+  (series capacitor and transformer stand for its tapped-coil match), inverted L, T vertical, end-fed vertical with
+  unun, fan vertical (one wire per band), fan-driven multi-band Yagi, X-Beam and the two-wire stub vertical, linear-loaded vertical, terminated (broadband) vertical, Cobra
+  and the broadband butterfly (with the published dimensions it is matched from 80 to 10 m in NEC-2).
 - Multi-trap dipole and vertical: 2 to 4 traps in series on each arm (or on the radiator), each with its own section
   length and resonant frequency, searched for the chosen bands.
 - "Save all antennas…" in Find antennas: a project file and a build sheet for every antenna of the table.

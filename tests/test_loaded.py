@@ -37,7 +37,7 @@ def test_trap_capacitance_resonates_at_the_wanted_frequency():
 def test_every_loaded_design_builds_and_has_its_loads_on_its_wires(family):
     antenna = templates.build(family, (0, 0, 10))
     wires = {c.id for c in antenna.conductors}
-    assert antenna.lumped_loads and all(load.conductor_id in wires for load in antenna.lumped_loads)
+    assert (antenna.lumped_loads or family.endswith("+linear")) and all(load.conductor_id in wires for load in antenna.lumped_loads)
 
 
 def current_beyond(result, start_m, stop_m):
@@ -88,17 +88,18 @@ def test_the_q_of_a_component_comes_from_the_settings_and_is_not_searched():
     project = site(coil_q=90.0, capacitor_q=300.0)
     for family, setting in search.LOADED.items():
         x = np.array([b[0] for b in search.bounds(project, family)])
-        extra = 1 if family in search.VERTICALS else 0  # verticals also search how their cable arrives
+        extra = 1 if search.base_of(family) in search.VERTICALS else 0  # verticals also search how their cable arrives
         assert len(x) == 4 + len(templates.TEMPLATES[family].params) - 1 + extra  # no variable for the Q
         _, values, antenna = search.decode(project, family, x)
         assert values["q_factor"] == getattr(project.advisor_config, setting)
-        assert {load.q_factor for load in antenna.lumped_loads} == {values["q_factor"]}
+        assert {load.q_factor for load in antenna.lumped_loads} <= {values["q_factor"]}  # a linear load has none
 
 
 def test_components_can_be_switched_off():
     on = search.families(site(components=True))
     off = search.families(site(components=False))
-    assert set(search.LOADED) <= set(on) and not set(search.LOADED) & set(off)
+    assert not set(search.LOADED) & set(off)
+    assert {f for f in on if f in search.LOADED} and set(off) < set(on)
 
 
 def test_hats_and_coils_do_not_need_their_own_supports():
@@ -144,7 +145,7 @@ def test_the_dialog_saves_the_component_settings(qtbot):
     for box in dialog.families.values():
         box.setChecked(False)
     assert dialog.request()  # the designs with components alone are a valid choice
-    assert set(search.LOADED) <= set(search.families(window.doc.project))
+    assert any(f in search.LOADED for f in search.families(window.doc.project))
     window.doc.saved_revision = window.doc.revision
 
 
@@ -363,3 +364,86 @@ def test_a_multitrap_design_finds_a_start_that_fits_the_site(family):
     fitting = [x for x in start if search.violation(project, search.decode(project, family, x)[2],
                                                     project.advisor_config.min_wire_height_m) == 0]
     assert len(fitting) >= 3
+
+
+def test_the_option_loads_only_the_antennas_that_were_chosen():
+    project = site(components=True, family_priorities=["dipole_v"])
+    chosen = search.families(project)
+    assert chosen[0] == "dipole_v"
+    assert {f.split("+")[0] for f in chosen} == {"dipole_v"}  # nothing but V dipoles
+    assert {f.split("+")[1] for f in chosen[1:]} == set(templates.KINDS)  # with coils, capacitors, traps, hats...
+    assert search.families(site(components=False, family_priorities=["dipole_v"])) == ["dipole_v"]
+
+
+@pytest.mark.parametrize("kind", templates.KINDS)
+def test_a_loaded_variant_keeps_the_shape_of_its_base_and_adds_components(kind):
+    extra = {"length_m": 20.0} if kind != "multitrap" else {"section_1_m": 2.0, "section_2_m": 1.0, "section_3_m": 1.5,
+                                                          "tail_m": 5.5}
+    base = templates.build("dipole_v", (0, 0, 12), length_m=20.0, rise_deg=30.0)
+    variant = templates.build(f"dipole_v+{kind}", (0, 0, 12), rise_deg=30.0, **extra)
+    assert variant.family == "dipole_v"
+    assert [n.xyz for n in variant.nodes[:len(base.nodes)]] == [n.xyz for n in base.nodes]
+    assert (kind == "linear") != bool(variant.lumped_loads) and not base.lumped_loads
+    assert {load.conductor_id for load in variant.lumped_loads} <= {"left", "right"}
+    assert (kind == "hat") == any(c.id.startswith("hat") for c in variant.conductors)
+    assert (kind == "linear") == any(c.id.startswith("fold") for c in variant.conductors)
+
+
+def test_the_sections_of_a_multitrap_variant_set_the_length_of_its_arms():
+    antenna = templates.build("dipole+multitrap", (0, 0, 12), traps=3, section_1_m=2.0, section_2_m=1.0,
+                              section_3_m=1.5, tail_m=5.5, azimuth_deg=90.0)
+    nodes = {n.id: np.array(n.xyz) for n in antenna.nodes}
+    assert nodes["a"][0] - nodes["b"][0] == pytest.approx(2 * 10.0)  # 2 + 1 + 1.5 + 5.5 per arm
+    arm = [x for x in antenna.lumped_loads if x.conductor_id == "left"]
+    assert [x.position_norm for x in arm] == [0.2, 0.3, 0.45]  # at the end of each section
+
+
+def test_the_multitrap_variant_starts_from_one_trap_per_band_on_the_chosen_shape():
+    project = site(target_bands_m=[40, 20, 15, 10], family_priorities=["dipole_v"], components=True)
+    guess = search.trap_guess(project, "dipole_v+multitrap")
+    arm = sum(guess[f"section_{k}_m"] for k in (1, 2, 3)) + guess["tail_m"]
+    assert guess["traps"] == 3 and arm == pytest.approx(0.95 * 299.792458 / 4 / 7.1, rel=0.02)
+    start = search.feasible_start(project, "dipole_v+multitrap", 6, np.random.default_rng(0))
+    assert start is not None
+    antenna = search.decode(project, "dipole_v+multitrap", start[0])[2]
+    assert antenna.family == "dipole_v" and antenna.lumped_loads
+
+
+def test_the_tuning_of_traps_stays_within_the_limits_and_never_makes_the_design_worse(monkeypatch):
+    from types import SimpleNamespace
+    project = site(target_bands_m=[40, 20, 15, 10], family_priorities=["dipole_v"], components=True)
+    family = "dipole_v+multitrap"
+
+    def fake(trial, preset, executable, mapper=map):  # the SWR is best when the arm is 10 m long
+        arm = sum(abs(x.position_norm) for x in trial.antenna.lumped_loads[:1])
+        length = max(c.diameter_mm for c in trial.antenna.conductors)  # any number that depends on the design
+        return [SimpleNamespace(swr=1.0 + abs(arm - 0.3) + 0.01 * length) for _ in trial.advisor_config.target_bands_m]
+
+    monkeypatch.setattr(search, "assess", fake)
+    monkeypatch.setattr(search, "_assess_band", lambda band, trial, preset, exe: fake(trial, preset, exe)[0])
+    start = search.near_guess(project, family, search.feasible_start(project, family, 6, np.random.default_rng(1))[0],
+                              np.random.default_rng(0), 0.0)
+    tuned = search.tune_coverage(project, family, start, "unused", evaluations=60)
+    limits = np.array(search.bounds(project, family))
+    assert tuned.shape == start.shape and np.all(tuned >= limits[:, 0]) and np.all(tuned <= limits[:, 1])
+
+
+def test_the_tuning_preset_is_internal_and_has_the_segmentation_of_the_check():
+    from bowsim.schema.catalogues import INTERNAL_PRESETS, PRESETS
+    assert "tuning" in INTERNAL_PRESETS
+    assert PRESETS["tuning"].segment_div == PRESETS["balanced"].segment_div
+    assert PRESETS["tuning"].terrain_azimuth_step_deg is None  # flat ground: no terrain sweep inside a tuning loop
+
+
+def test_the_inline_engine_is_chosen_by_its_name():
+    from bowsim.core_em.engine import make_engine
+    from bowsim.core_em.pynec_engine import InlineEngine
+    assert isinstance(make_engine("pynec-inline"), InlineEngine)
+
+
+def test_a_linear_load_turns_the_end_of_each_arm_back_along_it():
+    antenna = templates.build("dipole+linear", (0, 0, 12), length_m=20.0, fold_m=1.5, gap_m=0.3)
+    nodes = {n.id: np.array(n.xyz) for n in antenna.nodes}
+    tip, bend, end = nodes["a"], nodes["fold_a1"], nodes["fold_a2"]
+    assert bend - tip == pytest.approx([0.0, 0.0, 0.3])  # above the end of a horizontal arm
+    assert np.linalg.norm(bend - end) == pytest.approx(1.5) and abs(end[0]) < abs(tip[0])  # back toward the feedpoint

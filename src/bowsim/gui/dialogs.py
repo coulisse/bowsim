@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from bowsim.antenna import templates
-from bowsim.schema.catalogues import BANDS, PRESETS, band_frequencies
+from bowsim.schema.catalogues import BANDS, INTERNAL_PRESETS, PRESETS, band_frequencies
 
 
 def spin(value: float, low: float = -1e5, high: float = 1e5, step: float = 1.0) -> QDoubleSpinBox:
@@ -46,7 +46,7 @@ class SimulateDialog(Form):
         super().__init__(parent, "Simulate")
         self.limits = limits
         self.preset = QComboBox()
-        self.preset.addItems(list(PRESETS))
+        self.preset.addItems([p for p in PRESETS if p not in INTERNAL_PRESETS])
         self.preset.setCurrentText(preset)
         self.form.addRow("Accuracy preset", self.preset)
         grid_widget = QWidget()

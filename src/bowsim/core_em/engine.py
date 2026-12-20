@@ -74,6 +74,10 @@ PYNEC = "pynec"
 def make_engine(solver: str | None = None) -> NecEngine:
     """The engine for a solver setting: a path to nec2++, ``"pynec"``, or None for the BOWSIM_NEC2 variable, then PyNEC."""
     solver = solver or os.environ.get("BOWSIM_NEC2") or PYNEC
+    if solver == "pynec-inline":
+        from bowsim.core_em.pynec_engine import InlineEngine
+
+        return InlineEngine()
     if solver == PYNEC:
         from bowsim.core_em.pynec_engine import PyNecEngine
 

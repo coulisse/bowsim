@@ -183,4 +183,4 @@ def test_every_template_can_be_inserted_from_the_dialog(qtbot):
     qtbot.addWidget(dialog)
     for name in templates.TEMPLATES:
         dialog.name.setCurrentText(name)
-        assert dialog.build().family == name
+        assert dialog.build().family == name.split("+")[0]  # a loaded variant keeps the family of its base
