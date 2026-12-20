@@ -874,10 +874,10 @@ LOADABLE = {"dipole": ("length_m", 2), "dipole_inv_v": ("length_m", 2), "dipole_
             "sloper": ("length_m", 2), "ocf_windom": ("length_m", 2), "efhw": ("length_m", 1),
             "vertical_radials": ("height_m", 1), "ground_plane": ("height_m", 1)}
 KINDS = {"coil": "coil", "cap": "capacitors", "trap": "trap", "multitrap": "traps for every band", "hat": "hats and coil",
-         "linear": "linear loading (ends folded back)"}
+         "linear": "linear loading (ends folded back)", "multicoil": "several coils", "multicap": "several capacitors"}
 # a linear load has no component, but every variant takes a Q setting; this one is not used by it
 Q_SETTING = {"coil": "coil_q", "cap": "capacitor_q", "trap": "trap_q", "multitrap": "trap_q", "hat": "coil_q",
-             "linear": "coil_q"}
+             "linear": "coil_q", "multicoil": "coil_q", "multicap": "capacitor_q"}
 
 
 def variant_name(base: str, kind: str) -> str:
@@ -909,6 +909,28 @@ def _arm_loads(arm: Conductor, kind: str, p: dict[str, float]) -> list[LumpedLoa
     return [LumpedLoad(id=f"trap_{k}_{arm.id}", type="trap", conductor_id=arm.id, position_norm=round(pos, 4),
                        l_uh=p["l_uh"], q_factor=q, c_pf=round(trap_capacitance_pf(p["l_uh"], f), 2))
             for k, (pos, f) in enumerate(spots, 1)]
+
+
+def _spread(p: dict[str, float]) -> list[tuple[int, float]]:
+    """The number and positions (along the arm, nearest the feedpoint first) of a chain of coils or capacitors, kept apart."""
+    count = min(max(round(p["loads"]), 2), MAX_TRAPS)
+    positions = sorted(p[f"pos_{k}"] for k in range(1, count + 1))
+    for k in range(1, count):
+        positions[k] = max(positions[k], positions[k - 1] + 0.03)
+    return [(k, min(pos, 0.98)) for k, pos in enumerate(positions, 1)]
+
+
+def _chain_loads(arm: Conductor, kind: str, p: dict[str, float]) -> list[LumpedLoad]:
+    """Several coils (or several capacitors) in series along an arm, each with its own value."""
+    loads = []
+    for k, pos in _spread(p):
+        if kind == "multicoil":
+            loads.append(LumpedLoad(id=f"coil_{k}_{arm.id}", type="coil", conductor_id=arm.id, position_norm=round(pos, 4),
+                                    l_uh=p[f"l_uh_{k}"], q_factor=p["q_factor"]))
+        else:
+            loads.append(LumpedLoad(id=f"capacitor_{k}_{arm.id}", type="capacitor", conductor_id=arm.id,
+                                    position_norm=round(pos, 4), c_pf=p[f"c_pf_{k}"], q_factor=p["q_factor"]))
+    return loads
 
 
 def _hats(antenna: Antenna, arms: list[Conductor], length_m: float) -> tuple[list[Node], list[Conductor]]:
@@ -964,6 +986,12 @@ def _make_variant(base: str, kind: str) -> Template:
                          for k in range(1, MAX_TRAPS + 1)}},
         "hat": {"l_uh": Param(20, 1, 300, "uH"), "coil_pos": Param(0.6, 0.15, 0.9, ""),
                 "hat_m": Param(1.0, 0.3, 4, "m")},
+        "multicoil": {"loads": Param(3, 2, MAX_TRAPS, ""),
+                      **{f"l_uh_{k}": Param(20, 1, 300, "uH") for k in range(1, MAX_TRAPS + 1)},
+                      **{f"pos_{k}": Param((0.2, 0.4, 0.6, 0.8)[k - 1], 0.05, 0.95, "") for k in range(1, MAX_TRAPS + 1)}},
+        "multicap": {"loads": Param(3, 2, MAX_TRAPS, ""),
+                     **{f"c_pf_{k}": Param(200, 10, 2000, "pF") for k in range(1, MAX_TRAPS + 1)},
+                     **{f"pos_{k}": Param((0.2, 0.4, 0.6, 0.8)[k - 1], 0.05, 0.95, "") for k in range(1, MAX_TRAPS + 1)}},
         "linear": {"fold_m": Param(1.0, 0.3, 6, "m"), "gap_m": Param(0.2, 0.1, 1.0, "m")},
     }[kind]
     params.update(extra)
@@ -977,7 +1005,10 @@ def _make_variant(base: str, kind: str) -> Template:
             base_values[length_param] = _trap_length(p) * LOADABLE[base][1]
         antenna = template.build(o, base_values)
         arms = _arms(antenna)
-        loads = [] if kind == "linear" else [x for arm in arms for x in _arm_loads(arm, kind, p)]
+        if kind in ("multicoil", "multicap"):
+            loads = [x for arm in arms for x in _chain_loads(arm, kind, p)]
+        else:
+            loads = [] if kind == "linear" else [x for arm in arms for x in _arm_loads(arm, kind, p)]
         update: dict = {"lumped_loads": [*antenna.lumped_loads, *loads],
                         "family": base}
         if kind == "hat":

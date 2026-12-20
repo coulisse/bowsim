@@ -1,5 +1,6 @@
 """Designs with components: how the loads behave, what NEC says about them and how the Advisor uses them."""
 
+from itertools import pairwise
 from math import pi
 
 import numpy as np
@@ -447,3 +448,19 @@ def test_a_linear_load_turns_the_end_of_each_arm_back_along_it():
     tip, bend, end = nodes["a"], nodes["fold_a1"], nodes["fold_a2"]
     assert bend - tip == pytest.approx([0.0, 0.0, 0.3])  # above the end of a horizontal arm
     assert np.linalg.norm(bend - end) == pytest.approx(1.5) and abs(end[0]) < abs(tip[0])  # back toward the feedpoint
+
+
+@pytest.mark.parametrize("kind", ["multicoil", "multicap"])
+def test_a_chain_of_coils_or_capacitors_is_spread_along_each_arm_in_order(kind):
+    antenna = templates.build(f"dipole+{kind}", (0, 0, 12), loads=3, pos_1=0.5, pos_2=0.5, pos_3=0.2)
+    right = sorted((x for x in antenna.lumped_loads if x.conductor_id == "right"), key=lambda x: x.position_norm)
+    assert len(right) == 3 and len(antenna.lumped_loads) == 6
+    assert all(b.position_norm - a.position_norm >= 0.029 for a, b in pairwise(right))
+    assert {x.type for x in antenna.lumped_loads} == {"coil" if kind == "multicoil" else "capacitor"}
+
+
+def test_the_number_of_loads_of_a_chain_is_rounded_and_kept_in_range():
+    project = site(components=True)
+    x = np.array([b[0] for b in search.bounds(project, "dipole+multicoil")])
+    x[4 + [n for n in templates.TEMPLATES["dipole+multicoil"].params if n != "q_factor"].index("loads")] = 2.6
+    assert len(search.decode(project, "dipole+multicoil", x)[2].lumped_loads) == 6

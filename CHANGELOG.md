@@ -19,6 +19,7 @@
   coil (it was adding unrelated antenna types). Every variant with components is tuned after the search with a global search (differential evolution,
   run in parallel) over its values, the resonance of each trap included, until all the bands are inside the SWR limit
   or the budget is spent; it can end with some bands still outside.
+- Chains of 2 to 4 coils or capacitors per arm as variants (`+multicoil`, `+multicap`); they are tuned for all the bands but, with no resonant part, do not cover them all.
 - Linear loading as a variant of the same antennas (`+linear`): the end of each arm turns back along the arm.
 - More families from the OfficinaHF catalogue: cage dipole (one wire of the equivalent diameter), Bobtail curtain
   (series capacitor and transformer stand for its tapped-coil match), inverted L, T vertical, end-fed vertical with

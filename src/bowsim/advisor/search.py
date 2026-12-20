@@ -180,7 +180,7 @@ def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, floa
     values = dict(zip(searched, (float(v) for v in x[4:4 + len(searched)]), strict=True))
     if family in LOADED:  # the Q of a component is an assumption of the user, not something to optimise
         values["q_factor"] = getattr(project.advisor_config, LOADED[family])
-    for name in ("radials", "elements", "rings", "traps", "wires"):
+    for name in ("radials", "elements", "rings", "traps", "wires", "loads"):
         if name in values:
             values[name] = float(round(values[name]))
     if base_of(family) in RATIOS:
@@ -268,7 +268,18 @@ class _CoverageCost:
         return float(sum(np.log(max(min(b.swr, 100.0) / self.goal, 1.0)) ** 2 for b in scores))
 
 
-DISCRETE = ("radials", "elements", "rings", "traps", "wires", "ratio", "q_factor")
+DISCRETE = ("radials", "elements", "rings", "traps", "wires", "loads", "ratio", "q_factor")
+
+
+def tuning_share(family: str, bands: int) -> float:
+    """The part of the tuning budget a design is worth. Only traps in series make a design for several bands, so they get
+    all of it; chains of coils or capacitors half; a single coil, capacitor, trap, hat or linear load is tuned only when
+    there are two bands at most, since with more it cannot cover them and the time is better kept for the others."""
+    if is_multitrap(family):
+        return 1.0
+    if family.endswith(("+multicoil", "+multicap")):
+        return 0.5
+    return 0.25 if bands <= 2 else 0.0
 
 
 def needs_coverage(family: str) -> bool:
@@ -308,7 +319,6 @@ def tune_coverage(project: Project, family: str, x: np.ndarray, executable: str,
             high = min(high, 6.0)
         box.append((min(low, high), max(low, high)))
     first = np.clip(start[columns], [lo for lo, _ in box], [hi for _, hi in box])
-    cost = _CoverageCost(project, family, start, columns, executable)
     popsize, dims = 6, len(columns)
     reports = 0
 
@@ -319,16 +329,26 @@ def tune_coverage(project: Project, family: str, x: np.ndarray, executable: str,
             progress(f"tuning the components, step {reports}")
         return intermediate_result.fun <= 0.0
 
-    best = start.copy()
+    # the ratio of the transformer is a choice among a few, so each one gets its own search and a share of the budget
+    ratios = RATIOS.get(base_of(family), ()) if "ratio" in names else ()
+    best, best_cost = start.copy(), float("inf")
     best[columns] = first
-    try:
-        fit = differential_evolution(cost, box, x0=first, seed=seed, popsize=popsize, polish=False, tol=0.0, atol=0.0,
-                                     init="sobol", maxiter=max(2, evaluations // (popsize * dims)), callback=stop,
-                                     workers=mapper, updating="deferred")
-    except BrokenProcessPool:  # the solver crashed in a worker: keep the design as it was
-        return best
-    if fit.fun <= cost(first):
-        best[columns] = fit.x
+    for ratio in ratios or (None,):
+        begin = start.copy()
+        if ratio is not None:
+            begin[4 + names.index("ratio")] = ratio
+        cost = _CoverageCost(project, family, begin, columns, executable)
+        try:
+            fit = differential_evolution(cost, box, x0=first, seed=seed, popsize=popsize, polish=False, tol=0.0,
+                                         atol=0.0, init="sobol", workers=mapper, updating="deferred", callback=stop,
+                                         maxiter=max(2, evaluations // (len(ratios) or 1) // (popsize * dims)))
+        except BrokenProcessPool:  # the solver crashed in a worker: keep the design as it was
+            return best
+        if fit.fun < best_cost and fit.fun <= cost(first):
+            best_cost, best = fit.fun, begin.copy()
+            best[columns] = fit.x
+        if best_cost <= 0.0:
+            break
     return best
 
 
@@ -604,9 +624,9 @@ def search(project: Project, workers: int | None = None, executable: str | None 
             check_cancel()
             report(f"{name}: checking the best design")
             finalists = _finalists(result)
-            if needs_coverage(family) and len(project.advisor_config.target_bands_m) >= 2:
-                tuned = tune_coverage(project, family, result.x, executable,
-                                      TUNING[cfg.effort] if is_multitrap(family) else TUNING[cfg.effort] // 4,
+            share = tuning_share(family, len(project.advisor_config.target_bands_m))
+            if needs_coverage(family) and len(project.advisor_config.target_bands_m) >= 2 and share:
+                tuned = tune_coverage(project, family, result.x, executable, int(TUNING[cfg.effort] * share),
                                    pool.map if pool else map,
                                    lambda text, name=name: (check_cancel(), report(f"{name}: {text}", 0)))
                 finalists.insert(0, tuned)
