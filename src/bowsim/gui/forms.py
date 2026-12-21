@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bowsim import units
+from bowsim.gui.unitspin import LengthSpin
 from bowsim.schema.catalogues import CABLES, GROUNDS
 from bowsim.schema.locator import from_latlon
 
@@ -43,7 +45,30 @@ CHOICES = {("Coax", "type"): [*CABLES, "custom"]}
 REFERENCES = {"from_": "node", "to": "node", "anchor_id": "anchor", "conductor_id": "conductor"}
 
 
+def length_kind(name: str) -> str | None:
+    """``"m"`` or ``"mm"`` when the field holds a length (shown in the unit chosen in the settings), else None."""
+    if name.endswith("_mm"):
+        return "mm"
+    if name.endswith(("_xy", "_xyz")):
+        return "m"
+    if name.endswith("_m") and not name.endswith("_s_m") and name != "target_bands_m":
+        return "m"
+    return None
+
+
+def shown(value: float, kind: str | None) -> float:
+    return value if kind is None else units.to_display(value) if kind == "m" else units.mm_to_display(value)
+
+
+def stored(value: float, kind: str | None) -> float:
+    return value if kind is None else units.from_display(value) if kind == "m" else units.mm_from_display(value)
+
+
 def label(name: str) -> str:
+    return units.relabel(_label(name))
+
+
+def _label(name: str) -> str:
     if name in LABELS:
         return LABELS[name]
     text = name.rstrip("_")
@@ -66,8 +91,9 @@ def _unwrap(annotation):
 class PointTable(QWidget):
     edited = Signal()
 
-    def __init__(self, rows, columns: int, headers: list[str]) -> None:
+    def __init__(self, rows, columns: int, headers: list[str], kinds: list | None = None) -> None:
         super().__init__()
+        self.kinds = kinds or [None] * columns  # per column: "m", "mm" or None (not a length)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.table = QTableWidget(0, columns)
@@ -90,7 +116,7 @@ class PointTable(QWidget):
         r = self.table.rowCount()
         self.table.insertRow(r)
         for c, value in enumerate(row):
-            self.table.setItem(r, c, QTableWidgetItem(f"{value:g}"))
+            self.table.setItem(r, c, QTableWidgetItem(f"{shown(value, self.kinds[c]):g}"))
 
     def _add(self) -> None:
         n = self.table.columnCount()
@@ -105,7 +131,7 @@ class PointTable(QWidget):
         self.edited.emit()
 
     def value(self) -> list[list[float]]:
-        return [[float(self.table.item(r, c).text()) for c in range(self.table.columnCount())]
+        return [[stored(float(self.table.item(r, c).text()), self.kinds[c]) for c in range(self.table.columnCount())]
                 for r in range(self.table.rowCount())]
 
 
@@ -185,7 +211,8 @@ class ModelForm(QWidget):
                 layout.addWidget(ModelForm(value, lambda s, v: self._nested(name, s, v), self.references))
             return group
         if (kind in (float, int) and not optional) or (kind is int):
-            spin = QSpinBox() if kind is int else QDoubleSpinBox()
+            length = length_kind(name) if kind is float else None
+            spin = QSpinBox() if kind is int else LengthSpin(length) if length else QDoubleSpinBox()
             if kind is float:
                 spin.setDecimals(4)
             spin.setRange(-1_000_000, 1_000_000)
@@ -194,7 +221,8 @@ class ModelForm(QWidget):
             spin.valueChanged.connect(lambda v: self._set(name, v))
             return spin
         if kind is str or (kind is float and optional):
-            line = QLineEdit("" if value is None else str(value))
+            length = length_kind(name) if kind is float else None
+            line = QLineEdit("" if value is None else str(shown(value, length)) if length else str(value))
             line.setPlaceholderText("not set" if optional else "")
 
             def done() -> None:
@@ -203,21 +231,22 @@ class ModelForm(QWidget):
                     self._set(name, None)
                 else:
                     try:
-                        self._set(name, float(text) if kind is float else text)
+                        self._set(name, stored(float(text), length) if kind is float else text)
                     except ValueError:
-                        line.setText("" if value is None else str(value))
+                        line.setText("" if value is None else str(shown(value, length)) if length else str(value))
 
             line.editingFinished.connect(done)
             return line
         args = get_args(kind)
         if origin is tuple and all(a is float for a in args):
-            current = "" if value is None else ", ".join(f"{v:g}" for v in value)
+            length = length_kind(name)
+            current = "" if value is None else ", ".join(f"{shown(v, length):g}" for v in value)
             line = QLineEdit(current)
 
             def done() -> None:
                 text = line.text().strip()
                 try:
-                    parsed = tuple(float(v) for v in text.split(",")) if text else None
+                    parsed = tuple(stored(float(v), length) for v in text.split(",")) if text else None
                 except ValueError:
                     line.setText(current)
                     return
@@ -228,8 +257,10 @@ class ModelForm(QWidget):
             return line
         if origin is list and get_origin(args[0]) is tuple:
             columns = len(get_args(args[0]))
-            headers = ["MHz", "dB"] if name == "loss_db_by_mhz" else ["X", "Y", "Z"][:columns]
-            table = PointTable(value, columns, headers)
+            length = length_kind(name)
+            headers = ["MHz", "dB"] if name == "loss_db_by_mhz" else \
+                [units.relabel(f"{axis} (m)") if length else axis for axis in ("X", "Y", "Z")[:columns]]
+            table = PointTable(value, columns, headers, [length] * columns if length else None)
 
             def done() -> None:
                 try:
@@ -243,7 +274,7 @@ class ModelForm(QWidget):
                 and all(f.annotation is float for f in args[0].model_fields.values()):
             fields = list(args[0].model_fields)  # telescopic sections, ground radials
             table = PointTable([[getattr(v, f) for f in fields] for v in value], len(fields),
-                               [label(f) for f in fields])
+                               [label(f) for f in fields], [length_kind(f) for f in fields])
 
             def done() -> None:
                 try:

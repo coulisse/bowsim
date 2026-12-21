@@ -48,6 +48,7 @@ from bowsim.advisor.search import (
 from bowsim.core_em.engine import Cancelled
 from bowsim.gui import environment
 from bowsim.gui import items as scene
+from bowsim.gui.unitspin import LengthSpin
 from bowsim.schema.catalogues import BANDS
 from bowsim.schema.models import Project
 from bowsim.schema.station import for_saving
@@ -94,7 +95,7 @@ class AdvisorDialog(QDialog):
         cfg = self.doc.project.advisor_config
         layout = QHBoxLayout(self)
         left = QVBoxLayout()
-        panel = QWidget()  # the settings scroll when the screen is too small for them
+        self.panel = panel = QWidget()  # the settings scroll when the screen is too small for them
         panel.setLayout(left)
         scroll = QScrollArea()
         scroll.setWidget(panel)
@@ -133,10 +134,10 @@ class AdvisorDialog(QDialog):
         self.max_swr.setRange(1.1, 50)
         self.max_swr.setValue(cfg.max_swr)
         form.addRow("Acceptable SWR", self.max_swr)
-        self.min_height = QDoubleSpinBox()
+        self.min_height = LengthSpin()
+        self.min_height.setDecimals(3)
         self.min_height.setRange(0.5, 20)
         self.min_height.setValue(cfg.min_wire_height_m)
-        self.min_height.setSuffix(" m")
         form.addRow("Lowest wire", self.min_height)
         self.effort = QComboBox()
         for key in EFFORT:
@@ -284,13 +285,18 @@ class AdvisorDialog(QDialog):
         self.thread.progress.connect(self._progress)
         self.thread.found.connect(self._found)
         self.thread.succeeded.connect(self.show_outcome)
-        self.thread.failed.connect(self.status.setText)
+        self.thread.failed.connect(self._failed)
         self.thread.station_fault.connect(self._station_fault)
         self.thread.finished.connect(self._finished)
         self.start_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
+        self.panel.setEnabled(False)  # the request being searched cannot change under the search
         self.status.setText("Starting…")
         self.thread.start()
+
+    def _failed(self, message: str) -> None:
+        found = len(self.outcome.candidates) if self.outcome else 0
+        self.status.setText(f"{message}. {found} antennas found so far are in the table." if found else message)
 
     def _station_fault(self, message: str, objects: list) -> None:
         self.status.setText(message)
@@ -310,17 +316,23 @@ class AdvisorDialog(QDialog):
     def _finished(self) -> None:
         self.start_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
+        self.panel.setEnabled(True)
 
     def _found(self, candidate) -> None:
         """A design passed the detailed check: put it in the table now, without waiting for the other families."""
         chosen = self.selected()
         self.outcome.candidates.append(candidate)
-        self.outcome.candidates.sort(key=lambda c: rank(self.project, c), reverse=True)
+        self._sort()
         self._fill()
         if chosen:
             self.table.selectRow(self.outcome.candidates.index(chosen))
         elif len(self.outcome.candidates) == 1:
             self.table.selectRow(0)
+
+    def _sort(self) -> None:
+        """Alphabetical by name; the better design first when two have the same name."""
+        self.outcome.candidates.sort(key=lambda c: rank(self.project, c), reverse=True)
+        self.outcome.candidates.sort(key=lambda c: FAMILIES[c.family].lower())  # stable: ties stay best first
 
     def _fill(self) -> None:
         candidates = self.outcome.candidates
@@ -337,10 +349,11 @@ class AdvisorDialog(QDialog):
     def show_outcome(self, outcome: Outcome) -> None:
         chosen = self.selected()
         self.outcome = outcome
+        self._sort()
         self.bar.setValue(self.bar.maximum())
         self._fill()
         missing = "".join(f"\n{FAMILIES[f]}: {why}" for f, why in outcome.rejected.items())
-        self.status.setText(f"{len(outcome.candidates)} antennas, best first: more usable bands (SWR within the "
+        self.status.setText(f"{len(outcome.candidates)} antennas, in alphabetical order. Rank them by more usable bands (SWR within the "
                             f"limit, or any with a tuner), then higher score (mean gain in dBi minus penalties for "
                             f"SWR and cable current).{missing}")
         if outcome.candidates:

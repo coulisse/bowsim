@@ -8,8 +8,8 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QCheckBox, QLabel
 
-from bowsim import paths
-from bowsim.gui.dialogs import Form, spin
+from bowsim import paths, units
+from bowsim.gui.dialogs import Form, length_spin, spin
 from bowsim.schema.footprint import mark_house
 from bowsim.schema.models import Origin, Project
 from bowsim.schema.station import SAME_SITE_M, origin_offset, shift
@@ -47,13 +47,12 @@ class AltitudeDialog(Form):
 
     def __init__(self, parent, altitude: float, from_data: float | None) -> None:
         super().__init__(parent, "Altitude above sea level")
-        self.altitude = spin(altitude, -500.0, 9000.0, 1.0)
-        self.altitude.setDecimals(1)
-        self.form.addRow("Altitude (m)", self.altitude)
+        self.altitude = length_spin(altitude, -500.0, 9000.0, 1.0)
+        self.form.addRow("Altitude", self.altitude)
         self.use_data = QCheckBox("Take it from the elevation data")
         self.use_data.setEnabled(from_data is not None)
         if from_data is not None:
-            self.use_data.setText(f"Take it from the elevation data ({from_data:.1f} m)")
+            self.use_data.setText(f"Take it from the elevation data ({units.fmt(from_data, 5)})")
             self.use_data.toggled.connect(lambda on: on and self.altitude.setValue(from_data))
         self.form.addRow(self.use_data)
         note = QLabel("OpenStreetMap does not hold ground elevation. The elevation data is Copernicus GLO-30: a "
@@ -72,11 +71,11 @@ class DownloadDialog(Form):
         self.terrain_km = spin(5.0, 0.5, 15.0, 1.0)
         self.buildings = QCheckBox("Buildings (OpenStreetMap)")
         self.buildings.setChecked(True)
-        self.radius = spin(200.0, 20.0, 1000.0, 50.0)
+        self.radius = length_spin(200.0, 20.0, 1000.0, 50.0)
         self.form.addRow(self.terrain)
         self.form.addRow("Terrain radius (km)", self.terrain_km)
         self.form.addRow(self.buildings)
-        self.form.addRow("Building radius (m)", self.radius)
+        self.form.addRow("Building radius", self.radius)
 
 
 class Download(QThread):

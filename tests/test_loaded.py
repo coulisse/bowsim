@@ -625,3 +625,20 @@ def test_a_station_that_nec_cannot_solve_is_reported_not_refused(monkeypatch):
     monkeypatch.setattr(simulation, "average_gain", lambda *a, objects=True, **k: 3.0 if not objects else 1.0)
     with pytest.raises(simulation.ValidationError, match="antenna and cable"):
         simulation.simulate_frequency(project, 14.2, "draft", engine, 14.2, True)
+
+
+def test_build_sheet_follows_the_length_unit():
+    from bowsim import units
+    from bowsim.advisor.report import build_sheet
+
+    project = site(target_bands_m=[20], family_priorities=["dipole"], components=False)
+    start = search.feasible_start(project, "dipole", 3, np.random.default_rng(1), tries=500)
+    position, values, antenna = search.decode(project, "dipole", start[0])
+    coax = search.route(project, values, position)
+    candidate = search.Candidate("dipole", values, tuple(position), antenna, coax, 0.0, [], [])
+    metric = build_sheet(project, candidate)
+    assert "metres East" in metric and " m from " in metric
+    units.set_unit("ft")
+    imperial = build_sheet(project, candidate)
+    assert "feet East" in imperial and " ft from " in imperial and " mm " not in imperial
+    assert " in " in imperial  # the wire diameter

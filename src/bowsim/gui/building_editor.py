@@ -9,7 +9,6 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
-    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -20,6 +19,7 @@ from pyvistaqt import QtInteractor
 
 from bowsim.gui import items as scene
 from bowsim.gui.forms import ModelForm
+from bowsim.gui.unitspin import LengthSpin
 from bowsim.gui.view3d import building_mesh, feature_mesh, map_texture
 from bowsim.schema import footprint as fp
 from bowsim.schema.models import Building
@@ -99,10 +99,11 @@ class BuildingEditor(QDialog):
         layout.addLayout(left, 1)
         bars = (QHBoxLayout(), QHBoxLayout())
         self.buttons: dict[str, QPushButton] = {}
-        self.depth = QDoubleSpinBox()
+        self.depth = LengthSpin()
+        self.depth.setDecimals(3)
         self.depth.setRange(0.5, 100.0)
         self.depth.setValue(4.0)
-        self.depth.setSuffix(" m deep")
+        self.depth.setToolTip("Depth of a new body")
         for bar, names in zip(bars, (
                 (("Add corner", self.add_corner), ("Remove corner", self.remove_corner),
                  ("Make rectangular", self.make_rectangular), ("Rotate left", lambda: self.rotate(5)),

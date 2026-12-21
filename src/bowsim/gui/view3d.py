@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 import pyvista as pv
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -250,6 +250,18 @@ class View3D(QWidget):
         camera.addWidget(self.extent)
         camera.addWidget(self.turn)
         camera.addStretch(1)
+        for text, tip, slot in (("◀", "Turn left (Left arrow)", lambda: self.turn_by(-15, 0)),
+                                ("▶", "Turn right (Right arrow)", lambda: self.turn_by(15, 0)),
+                                ("▲", "Look from higher (Up arrow)", lambda: self.turn_by(0, 10)),
+                                ("▼", "Look from lower (Down arrow)", lambda: self.turn_by(0, -10)),
+                                ("+", "Zoom in (+)", lambda: self.zoom_by(1.25)),
+                                ("−", "Zoom out (-)", lambda: self.zoom_by(0.8)),
+                                ("Fit", "Show everything again", self.fit_view)):
+            button = QPushButton(text)
+            button.setToolTip(tip)
+            button.setMaximumWidth(36 if len(text) == 1 else 40)
+            button.clicked.connect(lambda _=False, f=slot: f())
+            camera.addWidget(button)
         for name, view in (("Top", "xy"), ("Front", "xz"), ("Side", "yz"), ("3D", "iso")):
             button = QPushButton(name)
             button.setMaximumWidth(50)
@@ -275,6 +287,13 @@ class View3D(QWidget):
         self._detail_timer.setInterval(150)
         self._detail_timer.timeout.connect(self.update_detail)
         self.plotter.iren.add_observer("EndInteractionEvent", lambda *_: self._detail_timer.start())
+        self.plotter.iren.add_observer("InteractionEvent", lambda *_: self.keep_level())
+        for key, slot in (("Left", lambda: self.turn_by(-15, 0)), ("Right", lambda: self.turn_by(15, 0)),
+                          ("Up", lambda: self.turn_by(0, 10)), ("Down", lambda: self.turn_by(0, -10)),
+                          ("+", lambda: self.zoom_by(1.25)), ("-", lambda: self.zoom_by(0.8))):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(slot)
         for signal in (self.mode.currentIndexChanged, self.opacity.valueChanged, self.size.valueChanged):
             signal.connect(lambda _: self.refresh())
         for check in (self.show_lobe, self.cuts):
@@ -289,6 +308,44 @@ class View3D(QWidget):
         self.plotter.setToolTip(f"Left drag: {'turn' if left == 'rotate' else 'move'} · Right drag: "
                                 f"{'move' if left == 'rotate' else 'turn'} · Wheel: zoom · "
                                 "Double click: edit a building, or centre here")
+
+    def keep_level(self) -> None:
+        """Keep the horizon level and the view above the ground: the trackball otherwise rolls and flips."""
+        camera = self.plotter.camera
+        offset = np.subtract(camera.position, camera.focal_point)
+        run = float(np.hypot(offset[0], offset[1]))
+        pitch = float(np.degrees(np.arctan2(offset[2], run)))
+        clamped = float(np.clip(pitch, 0.0, 89.5))
+        if clamped != pitch:
+            length = float(np.linalg.norm(offset))
+            direction = offset[:2] / run if run > 1e-9 else np.array([0.0, -1.0])
+            offset = np.array([*(direction * length * np.cos(np.radians(clamped))),
+                               length * np.sin(np.radians(clamped))])
+            camera.position = tuple(np.add(camera.focal_point, offset))
+        camera.up = (0.0, 0.0, 1.0) if clamped < 89.4 else tuple(np.cross([0, 0, 1], [offset[0], offset[1], 0]))
+
+    def turn_by(self, azimuth_deg: float, elevation_deg: float) -> None:
+        camera = self.plotter.camera
+        camera.Azimuth(-azimuth_deg)  # a positive angle turns the view to the right
+        camera.Elevation(elevation_deg)
+        self.keep_level()
+        self.plotter.render()
+        self._detail_timer.start()
+
+    def zoom_by(self, factor: float) -> None:
+        camera = self.plotter.camera
+        if camera.parallel_projection:
+            camera.parallel_scale /= factor
+        else:
+            camera.Dolly(factor)  # moves in, so the clipping planes follow
+        self.plotter.reset_camera_clipping_range()
+        self.plotter.render()
+        self._detail_timer.start()
+
+    def fit_view(self) -> None:
+        self.plotter.reset_camera()
+        self.keep_level()
+        self.update_detail()
 
     def _extent_changed(self) -> None:
         self.refresh()

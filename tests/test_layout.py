@@ -73,7 +73,7 @@ def test_palette_offers_only_the_tools_of_the_workspace(window):
 
 def test_menus_group_tasks(window):
     titles = [a.text().replace("&", "") for a in window.menuBar().actions()]
-    assert titles == ["File", "Edit", "Station", "Antenna", "Simulate", "Draw", "View", "Help"]
+    assert titles == ["File", "Edit", "Station", "Antenna", "Simulate", "Draw", "View", "Settings", "Help"]
     assert window.find_action.shortcut().toString() == "Ctrl+F" and window.find_action in window.main_bar.actions()
 
 

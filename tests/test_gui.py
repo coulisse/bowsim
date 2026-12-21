@@ -382,3 +382,73 @@ def test_the_property_form_of_a_load_with_values_per_band_does_not_break(qtbot):
     form = ModelForm(load, lambda name, value: None, {})
     qtbot.addWidget(form)
     assert "per_band" not in form.editors and "l_uh" in form.editors
+
+
+def test_licence_dialog_shows_the_gpl_and_the_third_party_list(qtbot):
+    from bowsim.gui.licenses import LicenseDialog
+
+    dialog = LicenseDialog(None)
+    qtbot.addWidget(dialog)
+    assert "GNU GENERAL PUBLIC LICENSE" in dialog.text.toPlainText()
+    dialog.which.setCurrentIndex(1)
+    assert "PyNEC" in dialog.text.toPlainText()
+
+
+def test_chart_axes_write_numbers_out():
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import ScalarFormatter
+
+    from bowsim.gui import plots  # noqa: F401  (sets the matplotlib defaults)
+
+    axis = Figure().subplots()
+    axis.plot([0, 1], [12000.0, 15000.0])
+    formatter = axis.yaxis.get_major_formatter()
+    assert isinstance(formatter, ScalarFormatter)
+    axis.figure.canvas.draw()
+    assert formatter.get_offset() == ""
+    assert all("e" not in label.get_text() and "×" not in label.get_text() for label in axis.get_yticklabels())
+
+
+def test_3d_view_buttons_turn_zoom_and_keep_the_horizon_level(window):
+    import numpy as np
+
+    view = window.view3d
+    view.set_view("iso")
+    camera = view.plotter.camera
+    before = np.array(camera.position)
+    view.turn_by(30, 0)
+    assert not np.allclose(before, camera.position) and camera.up == (0.0, 0.0, 1.0)
+    distance = np.linalg.norm(np.subtract(camera.position, camera.focal_point))
+    view.zoom_by(2.0)
+    assert np.linalg.norm(np.subtract(camera.position, camera.focal_point)) < distance
+    for _ in range(20):  # looking up from below the ground or past the zenith is stopped
+        view.turn_by(0, 10)
+    offset = np.subtract(camera.position, camera.focal_point)
+    assert 0 <= np.degrees(np.arctan2(offset[2], np.hypot(*offset[:2]))) <= 89.6
+    for _ in range(30):
+        view.turn_by(0, -10)
+    offset = np.subtract(camera.position, camera.focal_point)
+    assert np.degrees(np.arctan2(offset[2], np.hypot(*offset[:2]))) >= -0.01
+
+
+def test_length_unit_shows_feet_and_inches_and_keeps_metres_inside(window):
+    from PySide6.QtWidgets import QDoubleSpinBox
+
+    from bowsim import units
+    from bowsim.gui.forms import ModelForm, label
+    from bowsim.schema.models import Building
+
+    building = Building(id="b", footprint_xy=[(0, 0), (4, 0), (4, 3)], eave_height_m=3.048)
+    changes = []
+    form = ModelForm(building, lambda name, value: changes.append((name, value)), {})
+    spin = form.editors["eave_height_m"]
+    assert isinstance(spin, QDoubleSpinBox) and spin.text().startswith("3.048") and spin.text().endswith(" m")
+    window.set_length_unit("ft")
+    assert spin.text() == "10 ft" and spin.value() == 3.048 and label("eave_height_m") == "Eave height (ft)"
+    spin.lineEdit().setText("12 ft")
+    spin.interpretText()
+    assert abs(changes[-1][1] - 12 * 0.3048) < 1e-9
+    window.set_length_unit("in")
+    assert units.fmt(0.0254 * 5) == "5 in" and abs(units.mm_to_display(25.4) - 1.0) < 1e-12
+    window.set_length_unit("m")
+    assert units.length_symbol() == "m"

@@ -183,7 +183,8 @@ position is under `Station > Position on the map…`. `Simulate > NEC-2 solver�
   `Checks` (Ctrl+1 to Ctrl+9 also work). `Two views` (Ctrl+\) shows a second view next to the first, for
   example the plan and the pattern; a view that is already shown in the other pane swaps places.
 - **3D view**: the left button turns the view, the right one moves it, the wheel zooms (`Left button turns` swaps
-  the two). Roofs are drawn for gable and shed types on any footprint (the simulation models only metal gable roofs
+  the two); the horizon stays level. The `◀ ▶ ▲ ▼` buttons (or the arrow keys) turn and tilt in steps, `+` and `-`
+  zoom, `Fit` shows everything. Roofs are drawn for gable and shed types on any footprint (the simulation models only metal gable roofs
   on four-corner footprints). A selected object takes the colour of its tool button.
 - **Tools** on the left, in titled groups; `Downpipe` snaps to the nearest wall. Only the tools of the current workspace are shown.
 - **Properties**, and **Project** with **Layers** as a tab, on the right. All panels can be closed and
@@ -193,7 +194,8 @@ position is under `Station > Position on the map…`. `Simulate > NEC-2 solver�
   under the drawing views.
 - **Menus by task**: `File` (files), `Edit`, `Station` (workspace, my stations, position, altitude,
   download, buildings, map), `Antenna` (templates, finding antennas), `Simulate`, `Draw` (the same tools as the
-  palette), `View`, `Help`.
+  palette), `View`, `Settings` (length unit: metres, feet or inches; files and the solver keep metres), `Help`
+  (attribution, licence).
 
 ## Stations and antennas
 

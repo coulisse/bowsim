@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDockWidget,
-    QDoubleSpinBox,
     QFileDialog,
     QGridLayout,
     QInputDialog,
@@ -35,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bowsim import paths
+from bowsim import paths, units
 from bowsim.antenna import mechanics
 from bowsim.core_em.deck import read_deck, write_deck
 from bowsim.core_em.engine import PYNEC, EngineError, NecEngine, make_engine
@@ -49,10 +48,12 @@ from bowsim.gui.building_editor import BuildingEditor
 from bowsim.gui.canvas import COLOURS, Canvas
 from bowsim.gui.document import LAYERS, Document
 from bowsim.gui.forms import ModelForm, ground_picker
+from bowsim.gui.licenses import LicenseDialog
 from bowsim.gui.mappicker import PositionPicker
 from bowsim.gui.palette import ToolPalette
 from bowsim.gui.plots import LineChart, PatternChart
 from bowsim.gui.tiles import TileSource
+from bowsim.gui.unitspin import LengthSpin, choose_unit
 from bowsim.gui.view3d import View3D
 from bowsim.gui.viewarea import ViewArea
 from bowsim.gui.worker import Simulation
@@ -133,6 +134,8 @@ class MainWindow(Workspaces, QMainWindow):
         self.worker: Simulation | None = None
         self.band_limits = dict(dialogs.BAND_LIMITS)
         self.settings = QSettings("BowSim", "BowSim")
+        stored_unit = str(self.settings.value("length_unit", "m"))
+        units.set_unit(stored_unit if stored_unit in units.UNITS else "m")
         self.tiles: TileSource | None = None
         self.download: environment.Download | None = None
         self._dem: tuple | None = None
@@ -362,9 +365,18 @@ class MainWindow(Workspaces, QMainWindow):
             panels.addAction(dock.toggleViewAction())
         self._action(view, "Load background image…", self.load_background)
         self._action(view, "Remove background image", lambda: self._background(None))
+        settings = menu.addMenu("&Settings")
+        lengths = settings.addMenu("Length unit")
+        group = QActionGroup(self)
+        for key, name in units.UNITS.items():
+            action = QAction(name.capitalize(), self, checkable=True, checked=units.unit() == key)
+            action.triggered.connect(lambda _=False, k=key: self.set_length_unit(k))
+            group.addAction(action)
+            lengths.addAction(action)
         help_ = menu.addMenu("&Help")
         self._action(help_, "Data sources and attribution", lambda: QMessageBox.information(
             self, "Attribution", f"{OSM_CREDIT}\n\n{DEM_CREDIT}"))
+        self._action(help_, "Licence", lambda: LicenseDialog(self).exec())
 
         # One toolbar: where am I, files, history, the two main jobs.
         bar.addWidget(QLabel(" Working on: "))
@@ -395,7 +407,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, precision)
         self.snap_box = QCheckBox("Snap")
         self.snap_box.setChecked(True)
-        self.grid_box, self.height_box = QDoubleSpinBox(), QDoubleSpinBox()
+        self.grid_box, self.height_box = LengthSpin(), LengthSpin()
         self.grid_box.setRange(0.01, 10)
         self.grid_box.setValue(0.5)
         self.height_box.setRange(0, 500)
@@ -405,7 +417,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.entry.setMaximumWidth(230)
         self.entry.returnPressed.connect(self.numeric_entry)
         self.grid_box.valueChanged.connect(lambda _: [v.update() for v in self.views.values()])
-        for widget in (self.snap_box, QLabel(" Grid (m) "), self.grid_box, QLabel(" Working height (m) "),
+        for widget in (self.snap_box, QLabel(" Grid "), self.grid_box, QLabel(" Working height "),
                        self.height_box, QLabel(" Enter point "), self.entry):
             precision.addWidget(widget)
 
@@ -444,7 +456,7 @@ class MainWindow(Workspaces, QMainWindow):
         origin = self.doc.project.project_meta.origin_wgs84
         parts = [f"Elevation: {'loaded' if env.dem_geotiff_path else 'none'}", f"OSM buildings: {imported}"]
         if origin is not None:
-            parts.insert(0, f"Altitude: {origin.alt_m:g} m")
+            parts.insert(0, f"Altitude: {units.fmt(origin.alt_m, 5)}")
         source = self.map_source()
         if source:
             parts.append(source.status())
@@ -493,7 +505,7 @@ class MainWindow(Workspaces, QMainWindow):
         value = self.altitude_from_data()
         if value:
             self.doc.edit(lambda p: setattr(p.project_meta.origin_wgs84, "alt_m", value))
-            self.doc.message.emit(f"Station altitude {value:g} m from the elevation data; "
+            self.doc.message.emit(f"Station altitude {units.fmt(value, 5)} from the elevation data; "
                                   "change it in Station > Altitude above sea level")
 
     def position_dialog(self) -> bool:
@@ -598,8 +610,12 @@ class MainWindow(Workspaces, QMainWindow):
         self.statusBar().showMessage(next(h for t, _, h in TOOLS if t == tool))
 
     def _ask(self, title: str, value: float) -> float | None:
-        number, ok = QInputDialog.getDouble(self, title, title, value, -1000, 1000, 2)
-        return number if ok else None
+        """A number in the unit shown: a length written ``(m)`` in the title is asked for in the chosen unit."""
+        length = "(m)" in title
+        text = units.relabel(title)
+        scale = units.per_metre() if length else 1.0
+        number, ok = QInputDialog.getDouble(self, text, text, value * scale, -1000 * scale, 1000 * scale, 2)
+        return number / scale if ok else None
 
     def _edit_and_select(self, make) -> None:
         created = []
@@ -648,7 +664,7 @@ class MainWindow(Workspaces, QMainWindow):
             return
         (spot, distance), identifier = min(found, key=lambda f: f[0][1])
         if distance > DOWNPIPE_REACH_M:
-            self.doc.message.emit(f"Click on a wall: the nearest one is {distance:.1f} m away")
+            self.doc.message.emit(f"Click on a wall: the nearest one is {units.fmt(distance, 3)} away")
             return
         self.doc.edit(lambda p: scene.model_of(p, ("building", identifier)).downpipes_xy.append(spot))
         self.doc.message.emit(f"Downpipe added on {identifier}")
@@ -769,8 +785,8 @@ class MainWindow(Workspaces, QMainWindow):
         xyz = [tuple(round(float(v), 3) for v in p) for p in points]
         if tool == "measure" and len(points) == 2:
             d = points[1] - points[0]
-            self.doc.message.emit(f"Distance {np.linalg.norm(d):.3f} m (horizontal {np.hypot(*d[:2]):.3f} m, "
-                                  f"height {d[2]:+.3f} m, azimuth {np.degrees(np.arctan2(d[0], d[1])) % 360:.1f}°)")
+            self.doc.message.emit(f"Distance {units.fmt(float(np.linalg.norm(d)), 5)} (horizontal {units.fmt(float(np.hypot(*d[:2])), 5)}, "
+                                  f"height {'+' if d[2] >= 0 else '-'}{units.fmt(abs(float(d[2])), 5)}, azimuth {np.degrees(np.arctan2(d[0], d[1])) % 360:.1f}°)")
         elif tool == "building" and len(points) >= 3:
             eave = self._ask("Eave height (m)", 6.0)
             if eave is not None:
@@ -811,9 +827,10 @@ class MainWindow(Workspaces, QMainWindow):
                 azimuth, *dz = rest.split(",")
                 last = canvas.points[-1]
                 a = np.radians(float(azimuth))
-                point = last + [float(length) * np.sin(a), float(length) * np.cos(a), float(dz[0]) if dz else 0.0]
+                length, dz = units.from_display(float(length)), [units.from_display(float(v)) for v in dz]
+                point = last + [length * np.sin(a), length * np.cos(a), dz[0] if dz else 0.0]
             else:
-                values = [float(v) for v in text.split(",")]
+                values = [units.from_display(float(v)) for v in text.split(",")]
                 if len(values) not in (2, 3):
                     raise ValueError
                 point = np.array(values if len(values) == 3 else [*values, self.work_height()], float)
@@ -1234,6 +1251,17 @@ class MainWindow(Workspaces, QMainWindow):
         p = self.doc.project
         return {"node": [n.id for n in p.antenna.nodes], "anchor": [a.id for a in p.constraints.anchors],
                 "conductor": [c.id for c in p.antenna.conductors]}
+
+    def set_length_unit(self, unit: str) -> None:
+        """Lengths are shown in metres, feet or inches; files and the solver keep metres."""
+        choose_unit(unit)
+        self.settings.setValue("length_unit", unit)
+        self._fill_properties()
+        self._fill_tree()
+        for view in self.views.values():
+            view.update()
+        self.show_results()
+        self.update_environment_status()
 
     def _fill_properties(self) -> None:
         panel = QWidget()

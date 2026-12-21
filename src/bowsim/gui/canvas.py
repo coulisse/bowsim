@@ -9,6 +9,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
+from bowsim import units
 from bowsim.gui import items as scene
 from bowsim.gui import tiles
 from bowsim.gui.document import Document
@@ -200,7 +201,7 @@ class Canvas(QWidget):
         kind, key = item.ref
         text = ""
         if kind == "conductor" and mechanics and key in mechanics.wires:
-            text = f"{key} {mechanics.wires[key]['cut_length_m']:.2f} m"
+            text = f"{key} {units.fmt(mechanics.wires[key]['cut_length_m'], 4)}"
         elif kind == "anchor":
             load = mechanics.anchor_loads_kg.get(key) if mechanics else None
             text = key + (f" {load:.1f} kg" if load is not None else "")
@@ -235,7 +236,7 @@ class Canvas(QWidget):
             painter.drawPolyline(QPolygonF([self.to_screen(p) for p in chain]))
             d = chain[-1] - chain[-2]
             painter.drawText(self.to_screen(chain[-1]) + QPointF(10, 14),
-                             f"{np.linalg.norm(d):.2f} m, az {np.degrees(np.arctan2(d[0], d[1])) % 360:.0f}°")
+                             f"{units.fmt(float(np.linalg.norm(d)), 4)}, az {np.degrees(np.arctan2(d[0], d[1])) % 360:.0f}°")
         if self.drag:
             painter.drawEllipse(self.to_screen(self.drag[2]), 7, 7)
         if self.hover is not None and self.window_.tool != "select":
@@ -349,7 +350,7 @@ class Canvas(QWidget):
                 self.drag = (ref, index, point, anchor, origin, True)
         self.hover = self.snap(pos)[0]
         h, v = AXES[self.projection]
-        self.cursor_moved.emit(f"{'XYZ'[h]} = {self.hover[h]:.2f} m   {'XYZ'[v]} = {self.hover[v]:.2f} m")
+        self.cursor_moved.emit(f"{'XYZ'[h]} = {units.fmt(self.hover[h], 4)}   {'XYZ'[v]} = {units.fmt(self.hover[v], 4)}")
         self.update()
 
     def mouseReleaseEvent(self, _event) -> None:

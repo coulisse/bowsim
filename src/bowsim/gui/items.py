@@ -8,6 +8,7 @@ from math import cos, radians, sin
 
 import numpy as np
 
+from bowsim import units
 from bowsim.schema.footprint import mark_house, nearest_on_outline
 from bowsim.schema.models import (
     Anchor,
@@ -82,7 +83,7 @@ def items(project: Project) -> list[Item]:
                         label=f.id, height=f.height_m))
     for zone in project.constraints.zones:
         out.append(Item(("zone", zone.id), [_p(x, y, 0) for x, y in zone.points_xy], True,
-                        label=f"{zone.id} (max {zone.max_height_m:g} m)", height=zone.max_height_m))
+                        label=f"{zone.id} (max {units.fmt(zone.max_height_m)})", height=zone.max_height_m))
     if project.constraints.boundary_xy:
         out.append(Item(("boundary", 0), [_p(x, y, 0) for x, y in project.constraints.boundary_xy], True,
                         label="boundary"))
@@ -90,7 +91,7 @@ def items(project: Project) -> list[Item]:
         points = [_p(*q) for q in o.path_xyz] if o.type == "overhead_line" else [_p(*o.base_xyz)]
         out.append(Item(("obstacle", o.id), points, label=o.id, height=o.height_m))
     for e in env.terrain_edits:
-        out.append(Item(("earthwork", e.id), [_p(*e.centre_xy, 0)], label=f"{e.id} {e.height_m:+g} m", radius=e.radius_m))
+        out.append(Item(("earthwork", e.id), [_p(*e.centre_xy, 0)], label=f"{e.id} {'+' if e.height_m >= 0 else '-'}{units.fmt(abs(e.height_m))}", radius=e.radius_m))
     for a in project.constraints.anchors:
         out.append(Item(("anchor", a.id), [_p(*a.xyz)], label=a.id))
     for box in project.constraints.forbidden_boxes_3d:

@@ -223,3 +223,47 @@ def test_long_status_does_not_stretch_the_dialog(window, qtbot):
     qtbot.wait(50)
     assert dialog.sizeHint().height() <= before + 5
     assert dialog.height() <= dialog.screen().availableGeometry().height()
+
+
+def test_table_is_alphabetical_and_options_lock_while_searching(window, qtbot, monkeypatch):
+    from types import SimpleNamespace
+
+    from bowsim.advisor.search import Outcome
+    from bowsim.gui import advisor as gui
+
+    dialog = AdvisorDialog(window)
+    qtbot.addWidget(dialog)
+    monkeypatch.setattr(gui, "rank", lambda project, c: c.score)
+    names = ["vertical_radials", "dipole", "sloper", "dipole"]
+    dialog.outcome = Outcome([SimpleNamespace(family=f, score=s) for f, s in zip(names, (1, 2, 3, 5), strict=True)], {})
+    dialog._sort()
+    order = [(c.family, c.score) for c in dialog.outcome.candidates]
+    assert order == [("dipole", 5), ("dipole", 2), ("sloper", 3), ("vertical_radials", 1)]
+
+    dialog.panel.setEnabled(False)  # as start() does
+    assert not dialog.families["dipole"].isEnabled() and not dialog.max_swr.isEnabled()
+    dialog._finished()
+    assert dialog.families["dipole"].isEnabled() and not dialog.cancel_button.isEnabled()
+
+
+def test_cancel_is_noticed_within_one_batch():
+    import threading
+
+    from bowsim.advisor.search import interruptible
+    from bowsim.core_em.engine import Cancelled
+
+    stop, calls = threading.Event(), []
+
+    def check():
+        if stop.is_set():
+            raise Cancelled("stop")
+
+    def mapper(func, values):
+        calls.append(len(values))
+        stop.set()
+        return map(func, values)
+
+    run = interruptible(mapper, 2, check)
+    with pytest.raises(Cancelled):
+        run(lambda v: v, range(20))
+    assert calls == [4]

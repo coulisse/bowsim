@@ -15,8 +15,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bowsim import units
 from bowsim.antenna import templates
+from bowsim.gui.unitspin import LengthSpin
 from bowsim.schema.catalogues import BANDS, INTERNAL_PRESETS, PRESETS, band_frequencies
+
+
+def length_spin(value: float, low: float = -1e5, high: float = 1e5, step: float = 1.0) -> LengthSpin:
+    """A length: kept in metres, shown in the unit chosen in the settings."""
+    box = LengthSpin()
+    box.setRange(low, high)
+    box.setDecimals(3)
+    box.setSingleStep(step)
+    box.setValue(value)
+    return box
 
 
 def spin(value: float, low: float = -1e5, high: float = 1e5, step: float = 1.0) -> QDoubleSpinBox:
@@ -96,9 +108,9 @@ class TemplateDialog(Form):
         for a in anchors:
             self.anchor.addItem(a.id, a.id)
         self.form.addRow("Feedpoint anchor", self.anchor)
-        self.position = [spin(v) for v in position]
+        self.position = [length_spin(v) for v in position]
         for axis, box in zip("XYZ", self.position):
-            self.form.addRow(f"Feedpoint {axis} (m)", box)
+            self.form.addRow(f"Feedpoint {axis}", box)
         self.params_form = QFormLayout()
         self.outer.insertLayout(1, self.params_form)
         self.params: dict[str, QDoubleSpinBox] = {}
@@ -117,8 +129,13 @@ class TemplateDialog(Form):
             self.params_form.removeRow(0)
         self.params = {}
         for key, p in templates.TEMPLATES[name].params.items():
-            self.params[key] = spin(p.default, p.low, p.high)
-            self.params_form.addRow(f"{key} [{p.low:g} to {p.high:g} {p.unit}]", self.params[key])
+            if p.unit == "m":
+                self.params[key] = length_spin(p.default, p.low, p.high)
+                low, high, unit = units.to_display(p.low), units.to_display(p.high), units.length_symbol()
+            else:
+                self.params[key] = spin(p.default, p.low, p.high)
+                low, high, unit = p.low, p.high, p.unit
+            self.params_form.addRow(f"{key} [{low:.4g} to {high:.4g} {unit}]", self.params[key])
 
     def build(self):
         antenna = templates.build(self.name.currentText(), tuple(b.value() for b in self.position),
@@ -133,9 +150,9 @@ class TemplateDialog(Form):
 class TransformDialog(Form):
     def __init__(self, parent) -> None:
         super().__init__(parent, "Move, rotate or copy the selection")
-        self.dx, self.dy, self.dz, self.angle = spin(0), spin(0), spin(0), spin(0, -360, 360)
+        self.dx, self.dy, self.dz, self.angle = length_spin(0), length_spin(0), length_spin(0), spin(0, -360, 360)
         self.copy = QCheckBox("Make a copy")
-        for text, widget in (("Move East (m)", self.dx), ("Move North (m)", self.dy), ("Move up (m)", self.dz),
+        for text, widget in (("Move East", self.dx), ("Move North", self.dy), ("Move up", self.dz),
                              ("Rotate counter-clockwise (°)", self.angle), ("", self.copy)):
             self.form.addRow(text, widget)
 
@@ -143,10 +160,10 @@ class TransformDialog(Form):
 class BackgroundDialog(Form):
     def __init__(self, parent, width_px: int) -> None:
         super().__init__(parent, "Scale the background image")
-        self.width_m = spin(50.0, 0.1, 1e5)
-        self.x, self.y = spin(-25.0), spin(-25.0)
-        for text, widget in ((f"Real width of the image ({width_px} px) in metres", self.width_m),
-                             ("X of the lower-left corner (m)", self.x), ("Y of the lower-left corner (m)", self.y)):
+        self.width_m = length_spin(50.0, 0.1, 1e5)
+        self.x, self.y = length_spin(-25.0), length_spin(-25.0)
+        for text, widget in ((f"Real width of the image ({width_px} px)", self.width_m),
+                             ("X of the lower-left corner", self.x), ("Y of the lower-left corner", self.y)):
             self.form.addRow(text, widget)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 
+import matplotlib
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
@@ -22,7 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bowsim import units
+from bowsim.core_em.export import PLAIN_NUMBERS
 from bowsim.terrain_gis import earthworks
+
+matplotlib.rcParams.update(PLAIN_NUMBERS)
 
 
 def azimuth_cut(pattern: np.ndarray, elevation: float) -> tuple[np.ndarray, np.ndarray]:
@@ -307,7 +312,7 @@ def draw_section(axis, profiles: dict, azimuth: float, base: float, height: floa
     key, (d, h) = nearest_profile(profiles, azimuth)
     axis.fill_between(d / 1000, base + min(h.min(), 0) - 20, base + h, color="#a1887f", alpha=0.8)
     axis.plot(d / 1000, base + h, color="#5d4037", linewidth=1)
-    axis.plot([0], [base + height], "o", color="#d50000", label=f"antenna, {height:.1f} m above ground")
+    axis.plot([0], [base + height], "o", color="#d50000", label=f"antenna, {units.fmt(height, 3)} above ground")
     blocked = []
     for row, ((distance, ground), label, sign) in enumerate(zip(sides_of((d, h)), (f"azimuth {key:g}°",
                                                                                    f"azimuth {(key + 180) % 360:g}°"), (1, -1))):
@@ -320,7 +325,7 @@ def draw_section(axis, profiles: dict, azimuth: float, base: float, height: floa
                   transform=axis.transAxes)
     axis.set_xlabel(f"Distance along azimuth {key:g}° (+) / {(key + 180) % 360:g}° (−), km", fontsize=8)
     axis.set_ylabel("Altitude above sea level (m)", fontsize=8)
-    axis.set_title(f"Relief (station altitude {base:g} m)", fontsize=10)
+    axis.set_title(f"Relief (station altitude {units.fmt(base, 5)})", fontsize=10)
     axis.legend(fontsize=7, loc="lower right")
     axis.tick_params(labelsize=8)
     return key, blocked
@@ -435,8 +440,8 @@ class LineChart(Chart):
             distance = np.cumsum(lengths) - lengths / 2
             amps = s.segment_current_a[index]
             label = "coax shield (from the feedpoint)" if source == "coax" else source
-            axis.plot(distance, amps, marker=".", label=label)
-            self.rows += [[source, float(d), float(a)] for d, a in zip(distance, amps)]
-        axis.set_xlabel("Distance along the conductor (m)")
+            axis.plot(distance * units.per_metre(), amps, marker=".", label=label)
+            self.rows += [[source, float(d), float(a)] for d, a in zip(distance, amps)]  # the CSV stays in metres
+        axis.set_xlabel(f"Distance along the conductor ({units.length_symbol()})")
         axis.set_ylabel("Current (A rms at TX power)")
         axis.legend()

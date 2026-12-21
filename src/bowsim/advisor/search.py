@@ -602,6 +602,17 @@ def station_faults(project: Project) -> None:
                            + "\n".join(i.message for i in found[:5]) + "\nThey are selected in the drawing.", objects)
 
 
+def interruptible(mapper, workers: int, check_cancel):
+    """``mapper`` in small batches, so that a cancel is noticed within a few evaluations."""
+    def run(func, values):
+        values, out = list(values), []
+        for first in range(0, len(values), 2 * workers):
+            check_cancel()
+            out += list(mapper(func, values[first:first + 2 * workers]))
+        return out
+    return run
+
+
 def search(project: Project, workers: int | None = None, executable: str | None = None, progress=None,
            cancel=None, found=None) -> Outcome:
     """Optimise every family, then check the best of each with the balanced preset.
@@ -683,7 +694,7 @@ def search(project: Project, workers: int | None = None, executable: str | None 
             share = tuning_share(family, len(project.advisor_config.target_bands_m))
             if needs_coverage(family) and len(project.advisor_config.target_bands_m) >= 2 and share:
                 tuned = tune_coverage(project, family, result.x, executable, int(TUNING[cfg.effort] * share),
-                                   pool.map if pool else map,
+                                   interruptible(pool.map if pool else map, workers, check_cancel),
                                    lambda text, name=name: (check_cancel(), report(f"{name}: {text}", 0)))
                 finalists.insert(0, tuned)
             for x in finalists:  # the next best design when the best fails the detailed check

@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Changed
+- Settings > Length unit: metres, feet or inches. Every length in the property panels, the dialogs, the status line,
+  the build sheets and the current plot follows it; wire diameters show in inches when it is imperial. Files and
+  the solver keep metres. The terrain relief plots (km and metres above sea level) stay metric.
+- Help > Licence shows the GPL-3.0-or-later text and the third-party licences.
+- Charts write numbers out ("12000") instead of "1.2 x 10^4" or an offset; scientific notation only below 1e-6 or from
+  1e9.
+- 3D view: buttons and arrow keys turn, tilt and zoom (+ / -), Fit shows everything again; the horizon stays level
+  and the view cannot go under the ground or flip over the top.
+- Find antennas: while a search runs the options are locked; Cancel is noticed within a few evaluations (also during
+  the tuning of components) and keeps the designs found so far; the table is in alphabetical order.
 - Find antennas: the designs with traps, coils, capacitors and hats are no longer listed one by one; the option
   "Also try every design with traps, coils, capacitors and hats" tries all of them.
 - The cable leaves the wall nearest the shack and runs outdoors, round the buildings, to the antenna; an antenna

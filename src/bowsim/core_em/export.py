@@ -10,6 +10,10 @@ import numpy as np
 
 from bowsim.core_em.simulate import FrequencyResult, align, summary
 
+# Axis numbers are written out ("12000", not "1.2 x 10^4" or an offset "+1e3"); scientific notation only for
+# values smaller than 1e-6 or from 1e9 up.
+PLAIN_NUMBERS = {"axes.formatter.useoffset": False, "axes.formatter.limits": (-6, 9)}
+
 HEADER = ["f_mhz", "azimuth_deg", "elevation_deg"] + [
     f"{s}_{p}_dbi" for s in ("full", "reference") for p in ("vertical", "horizontal", "total")
 ] + ["difference_total_db"]
@@ -28,7 +32,10 @@ def write_csv(path: Path, results: list[FrequencyResult]) -> None:
 
 def write_png(path: Path, r: FrequencyResult, elevation: float = 20.0, azimuth: float = 0.0) -> None:
     """Azimuth cut at one elevation and elevation cut through one azimuth, reference vs full."""
+    import matplotlib
     from matplotlib.figure import Figure
+
+    matplotlib.rcParams.update(PLAIN_NUMBERS)
 
     figure = Figure(figsize=(11, 5.5))
     az_axis, el_axis = (figure.add_subplot(1, 2, i, projection="polar") for i in (1, 2))
