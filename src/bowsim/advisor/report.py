@@ -14,6 +14,10 @@ from bowsim.schema.models import LumpedLoad, Project
 
 
 def describe(load: LumpedLoad) -> str:
+    if load.per_band:
+        unit = "uH" if load.type == "coil" else "pF"
+        values = ", ".join(f"{band} m: {value:g} {unit}" for band, value in sorted(load.per_band.items(), reverse=True))
+        return f"{values}, Q {load.q_factor:g}"
     if load.type == "coil":
         return f"{load.l_uh:g} uH, Q {load.q_factor:g}"
     if load.type == "capacitor":

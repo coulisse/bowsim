@@ -19,6 +19,7 @@
   coil (it was adding unrelated antenna types). Every variant with components is tuned after the search with a global search (differential evolution,
   run in parallel) over its values, the resonance of each trap included, until all the bands are inside the SWR limit
   or the budget is spent; it can end with some bands still outside.
+- Values per band: a coil or capacitor can carry `per_band` values (the value of the band that holds the frequency is used in the simulation and listed band by band in the build sheet), and the `+tapped` variant is a telescopic arm in four sections with a coil and a capacitor, and for each target band (at most 6) the sections beyond the reach of that band are switched off and the coil and capacitor take their value for it. On 40/20/15/10 m a V dipole covered all four bands and an inverted V three.
 - Chains of 2 to 4 coils or capacitors per arm as variants (`+multicoil`, `+multicap`); they are tuned for all the bands but, with no resonant part, do not cover them all.
 - Linear loading as a variant of the same antennas (`+linear`): the end of each arm turns back along the arm.
 - More families from the OfficinaHF catalogue: cage dipole (one wire of the equivalent diameter), Bobtail curtain

@@ -312,9 +312,14 @@ class LumpedLoad(Model):
     q_factor: float | None = Field(None, gt=0)
     c_pf: float | None = Field(None, gt=0)
     r_ohm: float | None = Field(None, ge=0)
+    # a value for each band (uH of a coil, pF of a capacitor), as a tapped coil or a switched capacitor gives: the value of
+    # the band that contains the frequency is used, and l_uh / c_pf elsewhere
+    per_band: dict[int, float] | None = None
 
     @model_validator(mode="after")
     def _values(self) -> LumpedLoad:
+        if self.per_band is not None and (self.type not in ("coil", "capacitor") or any(v <= 0 for v in self.per_band.values())):
+            raise ValueError(f"'{self.id}': per_band needs a coil or a capacitor and positive values")
         needed = {"coil": ("l_uh", "q_factor"), "trap": ("l_uh", "q_factor", "c_pf"),
                   "capacitor": ("c_pf", "q_factor"), "resistor": ("r_ohm",)}
         missing = [k for k in needed[self.type] if getattr(self, k) is None]

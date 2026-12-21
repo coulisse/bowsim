@@ -378,8 +378,11 @@ def test_the_option_loads_only_the_antennas_that_were_chosen():
 
 @pytest.mark.parametrize("kind", templates.KINDS)
 def test_a_loaded_variant_keeps_the_shape_of_its_base_and_adds_components(kind):
-    extra = {"length_m": 20.0} if kind != "multitrap" else {"section_1_m": 2.0, "section_2_m": 1.0, "section_3_m": 1.5,
-                                                          "tail_m": 5.5}
+    extra = {"length_m": 20.0}
+    if kind == "multitrap":
+        extra = {"section_1_m": 2.0, "section_2_m": 1.0, "section_3_m": 1.5, "tail_m": 5.5}
+    if kind == "tapped":  # the sections add up to the 10 m of an arm
+        extra = {"section_1_m": 2.0, "section_2_m": 1.0, "section_3_m": 1.5, "section_4_m": 5.5}
     base = templates.build("dipole_v", (0, 0, 12), length_m=20.0, rise_deg=30.0)
     variant = templates.build(f"dipole_v+{kind}", (0, 0, 12), rise_deg=30.0, **extra)
     assert variant.family == "dipole_v"
@@ -464,3 +467,66 @@ def test_the_number_of_loads_of_a_chain_is_rounded_and_kept_in_range():
     x = np.array([b[0] for b in search.bounds(project, "dipole+multicoil")])
     x[4 + [n for n in templates.TEMPLATES["dipole+multicoil"].params if n != "q_factor"].index("loads")] = 2.6
     assert len(search.decode(project, "dipole+multicoil", x)[2].lumped_loads) == 6
+
+
+def test_a_load_with_a_value_per_band_uses_the_value_of_the_band_that_holds_the_frequency():
+    from bowsim.core_em.loads import load_impedance
+    coil = LumpedLoad(id="c", type="coil", conductor_id="x", position_norm=0.5, l_uh=1.0, q_factor=100.0,
+                      per_band={40: 20.0, 20: 5.0})
+    assert load_impedance(coil, 7.1).imag == pytest.approx(2 * pi * 7.1 * 20.0)
+    assert load_impedance(coil, 14.2).imag == pytest.approx(2 * pi * 14.2 * 5.0)
+    assert load_impedance(coil, 21.2).imag == pytest.approx(2 * pi * 21.2 * 1.0)  # a band without a value: its own
+    cap = LumpedLoad(id="k", type="capacitor", conductor_id="x", position_norm=0.5, c_pf=5000.0, q_factor=100.0,
+                     per_band={40: 100.0})
+    assert load_impedance(cap, 7.1).imag == pytest.approx(-1 / (2 * pi * 7.1e6 * 100e-12))
+
+
+def test_a_per_band_value_needs_a_coil_or_a_capacitor_and_positive_values():
+    with pytest.raises(ValidationError):
+        LumpedLoad(id="r", type="resistor", conductor_id="x", position_norm=0.5, r_ohm=5, per_band={40: 1.0})
+    with pytest.raises(ValidationError):
+        LumpedLoad(id="c", type="coil", conductor_id="x", position_norm=0.5, l_uh=1, q_factor=100, per_band={40: -1.0})
+
+
+def test_a_tapped_variant_sets_a_coil_and_a_capacitor_for_each_band_of_the_project():
+    project = site(target_bands_m=[40, 20, 10], components=True)
+    family = "dipole_v+tapped"
+    limits = search.bounds(project, family)
+    names = [n for n in templates.TEMPLATES[family].params if n != "q_factor"]
+    for k, band in ((1, 10), (2, 20), (3, 40), (4, 0)):  # the highest frequency first
+        assert limits[4 + names.index(f"band_{k}_m")] == (band, band)
+    x = np.array([lo for lo, _ in limits])
+    antenna = search.decode(project, family, x)[2]
+    assert {x.type for x in antenna.lumped_loads} == {"coil", "capacitor"}
+    assert all(set(x.per_band) == {40, 20, 10} for x in antenna.lumped_loads)
+
+
+def test_the_sections_of_a_tapped_arm_beyond_the_reach_of_a_band_are_switched_off_for_it():
+    antenna = templates.build("dipole+tapped", (0, 0, 12), section_1_m=2.4, section_2_m=1.1, section_3_m=1.5,
+                              section_4_m=3.0, band_1_m=10, band_2_m=15, band_3_m=20, band_4_m=40)
+    switches = {x.id: x.per_band for x in antenna.lumped_loads if x.id.startswith("switch") and x.id.endswith("right")}
+    assert switches["switch_1_right"] == {10: 0.02, 15: 5000.0, 20: 5000.0, 40: 5000.0}  # 10 m: the first section only
+    assert switches["switch_2_right"][15] == 0.02 and switches["switch_2_right"][20] == 5000.0
+    assert switches["switch_3_right"][20] == 0.02 and switches["switch_3_right"][40] == 5000.0  # 40 m: every section
+    nodes = {n.id: np.array(n.xyz) for n in antenna.nodes}
+    assert nodes["a"][0] - nodes["b"][0] == pytest.approx(2 * 8.0)  # the sections add up to the arm
+
+
+def test_the_tapped_guess_cuts_a_section_per_band_with_the_last_for_the_lowest():
+    guess = search.tap_guess(site(target_bands_m=[40, 20, 15, 10]), "dipole_v+tapped")
+    assert guess["section_1_m"] == pytest.approx(0.95 * 299.79 / 4 / 28.85, rel=0.02)
+    assert sum(guess[f"section_{k}_m"] for k in range(1, 5)) == pytest.approx(0.55 * 0.95 * 299.79 / 4 / 7.1, rel=0.02)
+    assert search.tap_guess(site(), "dipole_v") is None
+
+def test_the_tuning_box_of_a_negative_value_stays_inside_the_limits(monkeypatch):
+    from types import SimpleNamespace
+    project = site(target_bands_m=[40, 20, 15, 10], family_priorities=["efhw"], components=True)
+    family = "efhw+tapped"
+    names = [n for n in templates.TEMPLATES[family].params if n != "q_factor"]
+    monkeypatch.setattr(search, "assess", lambda trial, preset, executable, mapper=map: [
+        SimpleNamespace(swr=2.0 + abs(trial.antenna.conductors[0].diameter_mm)) for _ in trial.advisor_config.target_bands_m])
+    start = np.array([lo for lo, _ in search.bounds(project, family)])
+    start[4 + names.index("droop_deg")] = -34.0
+    tuned = search.tune_coverage(project, family, start, "unused", evaluations=40)
+    limits = np.array(search.bounds(project, family))
+    assert np.all(tuned >= limits[:, 0]) and np.all(tuned <= limits[:, 1])

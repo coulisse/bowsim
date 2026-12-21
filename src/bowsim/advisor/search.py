@@ -164,10 +164,20 @@ def bounds(project: Project, family: str) -> list[tuple[float, float]]:
               + [a.xyz[2] + a.max_mast_add_m for a in project.constraints.anchors])
     bottom = 0.5 if base_of(family) in VERTICALS else project.advisor_config.min_wire_height_m
     sites = len([a for a in project.constraints.anchors if a.allow_feedpoint])
+    fixed = dict(zip((f"band_{k}_m" for k in range(1, templates.MAX_TAPS + 1)), tap_bands(project), strict=False))
     return [(float(low[0]), float(high[0])), (float(low[1]), float(high[1])), (bottom, max(top, bottom + 0.1)),
             (-float(max(sites, 1)), float(sites))] \
-        + [(p.low, p.high) for name, p in templates.TEMPLATES[family].params.items() if name != "q_factor"] \
+        + [(fixed.get(name, 0.0), fixed.get(name, 0.0)) if name in fixed or (family.endswith("+tapped") and name.startswith("band_"))
+           else (p.low, p.high) for name, p in templates.TEMPLATES[family].params.items() if name != "q_factor"] \
         + ([(0.0, MAX_SIDE_M)] if base_of(family) in VERTICALS else [])
+
+
+def tap_bands(project: Project) -> list[float]:
+    """The bands a tapped design is set for, highest frequency first, at most MAX_TAPS."""
+    bands = sorted(project.advisor_config.target_bands_m)
+    if len(bands) > templates.MAX_TAPS:
+        bands = [bands[i] for i in np.linspace(0, len(bands) - 1, templates.MAX_TAPS).round().astype(int)]
+    return [float(b) for b in bands]
 
 
 def decode(project: Project, family: str, x) -> tuple[np.ndarray, dict[str, float], Antenna]:
@@ -232,6 +242,24 @@ def trap_guess(project: Project, family: str) -> dict[str, float] | None:
     return guess
 
 
+def tap_guess(project: Project, family: str) -> dict[str, float] | None:
+    """A first guess for a tapped design: the sections give a quarter wave on the highest bands, one band after the other,
+    and the last section a little over half the quarter wave of the lowest band (the coil does the rest)."""
+    if not family.endswith("+tapped"):
+        return None
+    bands = tap_bands(project)
+    arms = sorted(0.95 * 299.792458 / 4 / (sum(BANDS[int(b)]) / 2) for b in bands)  # the highest band first
+    cuts = arms[:-1] + [0.55 * arms[-1]] if len(arms) > 1 else arms
+    cuts = (cuts + [cuts[-1] + 0.3 * (k + 1) for k in range(4)])[:templates.MAX_TRAPS]
+    guess, before = {}, 0.0
+    for k, cut in enumerate(cuts, 1):
+        guess[f"section_{k}_m"] = max(cut - before, 0.3)
+        before += guess[f"section_{k}_m"]
+    for k in range(1, templates.MAX_TAPS + 1):  # the coil and the capacitor start out of the way
+        guess[f"l_uh_{k}"], guess[f"c_pf_{k}"] = 0.5, 2000.0
+    return guess
+
+
 def is_multitrap(family: str) -> bool:
     return family.endswith("+multitrap") or family in ("multitrap_dipole", "multitrap_vertical")
 
@@ -257,10 +285,13 @@ class _CoverageCost:
     def __call__(self, values: np.ndarray) -> float:
         vector = self.start.copy()
         vector[self.columns] = values
-        position, found, antenna = decode(self.project, self.family, vector)
-        if violation(self.project, antenna, self.project.advisor_config.min_wire_height_m) > 0:
-            return INFEASIBLE
+        return self.of(vector)
+
+    def of(self, vector: np.ndarray) -> float:
         try:
+            position, found, antenna = decode(self.project, self.family, vector)
+            if violation(self.project, antenna, self.project.advisor_config.min_wire_height_m) > 0:
+                return INFEASIBLE
             trial = with_antenna(self.project, antenna, route(self.project, found, position))
             scores = assess(trial, "tuning", self.executable)
         except (ValueError, EngineError):
@@ -277,7 +308,7 @@ def tuning_share(family: str, bands: int) -> float:
     there are two bands at most, since with more it cannot cover them and the time is better kept for the others."""
     if is_multitrap(family):
         return 1.0
-    if family.endswith(("+multicoil", "+multicap")):
+    if family.endswith(("+multicoil", "+multicap", "+tapped")):
         return 0.5
     return 0.25 if bands <= 2 else 0.0
 
@@ -308,13 +339,18 @@ def tune_coverage(project: Project, family: str, x: np.ndarray, executable: str,
         wanted = [*[f"section_{k}_m" for k in range(1, traps + 1)], "tail_m", "l_uh",
                   *[f"f_trap_{k}_mhz" for k in range(1, traps + 1)]]
     else:
-        wanted = [n for n in names if n not in DISCRETE]
+        wanted = [n for n in names if n not in DISCRETE and not n.startswith("band_")]
     columns = [4 + names.index(n) for n in wanted]
     # a box around the guess: lengths vary by a factor of two, traps resonate within 25 % of their band
     box = []
     for n, c in zip(wanted, columns, strict=True):
         wide = (0.75, 1.25) if n.startswith("f_trap") else (0.5, 2.0)
-        low, high = max(limits[c][0], wide[0] * start[c]), min(limits[c][1], wide[1] * start[c])
+        edges = sorted((wide[0] * start[c], wide[1] * start[c]))  # a negative value (a droop) flips them
+        low, high = max(limits[c][0], edges[0]), min(limits[c][1], edges[1])
+        if n.startswith(("l_uh_", "c_pf_", "coil_pos", "cap_pos")):  # the values of a tapped design move freely
+            low, high = limits[c]
+        if family.endswith("+tapped") and n.startswith("section_"):  # the last section is for the lowest band
+            low, high = limits[c][0], min(limits[c][1], max(2.0 * start[c], 2.5))
         if n == "l_uh" and is_multitrap(family):
             high = min(high, 6.0)
         box.append((min(low, high), max(low, high)))
@@ -349,7 +385,7 @@ def tune_coverage(project: Project, family: str, x: np.ndarray, executable: str,
             best[columns] = fit.x
         if best_cost <= 0.0:
             break
-    return best
+    return np.clip(best, limits[:, 0], limits[:, 1])  # a search can end a rounding error outside its box
 
 
 # the elements of a fan and the part of a wavelength each one is cut to
@@ -391,7 +427,8 @@ def yagi_guess(project: Project, family: str) -> dict[str, float] | None:
 
 
 def band_guess(project: Project, family: str) -> dict[str, float] | None:
-    return trap_guess(project, family) or fan_guess(project, family) or yagi_guess(project, family)
+    return trap_guess(project, family) or tap_guess(project, family) or fan_guess(project, family) \
+        or yagi_guess(project, family)
 
 
 def near_guess(project: Project, family: str, x: np.ndarray, rng: np.random.Generator, spread: float) -> np.ndarray:

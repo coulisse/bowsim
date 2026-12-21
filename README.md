@@ -53,7 +53,10 @@ Implemented (M1, subject to the status above):
   - Loaded variants: for `dipole`, `dipole_inv_v`, `dipole_v`, `sloper`, `ocf_windom`, `efhw`, `vertical_radials` and
     `ground_plane` the Advisor option for components tries the same shape with `+coil`, `+cap`, `+trap`, `+multitrap`
     (a trap at the end of each section, one per band), `+hat`, `+linear` (the end of each arm folded back on itself), `+multicoil` and `+multicap` (2 to 4 coils or
-    capacitors in series on each arm, their values and positions tuned like the traps). The components are lumped loads on the arms. The
+    capacitors in series on each arm, their values and positions tuned like the traps) and `+tapped` (a telescopic arm in four sections: for
+    each band the sections beyond the shortest reach that is about a quarter wave there are switched off, and a coil and
+    a capacitor have a value for every band, as a Buddipole or a tapped coil gives; the build sheet lists the settings
+    band by band). A load can carry `per_band` values in the project file (uH of a coil, pF of a capacitor, keyed by band). The components are lumped loads on the arms. The
     multi-trap variant is seeded with one section per band. A variant with components is then tuned with a
     global search (differential evolution) on the excess SWR of all the bands, which also moves the resonance of
     each trap, until every band is inside the limit or the budget (1500 / 2500 / 4000 evaluations for quick / normal /
@@ -61,7 +64,7 @@ Implemented (M1, subject to the status above):
     capacitor, trap, hat or linear load a quarter, and only when there are two bands at most (with more it cannot
     cover them). A transformer ratio (Windom, EFHW) is tried one value at a time. Measured with traps on 40/20/15/10 m,
     SWR limit 3, flat site: dipole, inverted V, V, EFHW, Windom, ground plane and vertical all got every band under
-    the limit; the sloper needed the 4000-evaluation budget. The best chain of coils or capacitors got two bands of four,
+    the limit; the sloper needed the 4000-evaluation budget. The best chain of coils or capacitors got two bands of four, the tapped design all four on a V dipole and three on an inverted V (the 40 m arm does not fit under the height limit),
     and linear loading none. The search of a vertical with all its variants took 10 minutes in the quick preset on 4
     cores. The tuning runs in the process of each worker with the segmentation of the final check: a trap is so narrow
     that the coarse "draft" segmentation moved its band out of place.

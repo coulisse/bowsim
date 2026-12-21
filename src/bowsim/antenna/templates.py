@@ -13,6 +13,7 @@ from math import cos, log10, radians, sin, sqrt
 
 import numpy as np
 
+from bowsim.schema.catalogues import BANDS
 from bowsim.schema.models import (
     Antenna,
     Conductor,
@@ -874,10 +875,11 @@ LOADABLE = {"dipole": ("length_m", 2), "dipole_inv_v": ("length_m", 2), "dipole_
             "sloper": ("length_m", 2), "ocf_windom": ("length_m", 2), "efhw": ("length_m", 1),
             "vertical_radials": ("height_m", 1), "ground_plane": ("height_m", 1)}
 KINDS = {"coil": "coil", "cap": "capacitors", "trap": "trap", "multitrap": "traps for every band", "hat": "hats and coil",
-         "linear": "linear loading (ends folded back)", "multicoil": "several coils", "multicap": "several capacitors"}
+         "linear": "linear loading (ends folded back)", "tapped": "a coil and a capacitor set for each band",
+         "multicoil": "several coils", "multicap": "several capacitors"}
 # a linear load has no component, but every variant takes a Q setting; this one is not used by it
 Q_SETTING = {"coil": "coil_q", "cap": "capacitor_q", "trap": "trap_q", "multitrap": "trap_q", "hat": "coil_q",
-             "linear": "coil_q", "multicoil": "coil_q", "multicap": "capacitor_q"}
+             "linear": "coil_q", "tapped": "coil_q", "multicoil": "coil_q", "multicap": "capacitor_q"}
 
 
 def variant_name(base: str, kind: str) -> str:
@@ -909,6 +911,51 @@ def _arm_loads(arm: Conductor, kind: str, p: dict[str, float]) -> list[LumpedLoa
     return [LumpedLoad(id=f"trap_{k}_{arm.id}", type="trap", conductor_id=arm.id, position_norm=round(pos, 4),
                        l_uh=p["l_uh"], q_factor=q, c_pf=round(trap_capacitance_pf(p["l_uh"], f), 2))
             for k, (pos, f) in enumerate(spots, 1)]
+
+
+MAX_TAPS = 6  # bands a tapped design is set for
+
+
+def _tap_length(p) -> float:
+    return sum(p[f"section_{k}_m"] for k in range(1, MAX_TRAPS + 1))
+
+
+def _reach(p, band: int) -> int:
+    """The sections that are connected on a band: the shortest arm that is at least 0.9 of a quarter wave there (0.95 of
+    a free-space quarter wave is the usual cut), or all of them."""
+    quarter = 0.95 * 299.792458 / 4 / (sum(BANDS[band]) / 2)
+    reach = 0.0
+    for k in range(1, MAX_TRAPS + 1):
+        reach += p[f"section_{k}_m"]
+        if reach >= 0.9 * quarter:
+            return k
+    return MAX_TRAPS
+
+
+def _tapped_loads(arm: Conductor, p: dict[str, float]) -> list[LumpedLoad]:
+    """A telescopic arm with a coil and a capacitor, set for each band (a Buddipole is used the same way).
+
+    The arm is in four sections and for each band the reach is the shortest one that is about a quarter wave there; the
+    sections beyond it are cut off by a switch (a capacitor of 0.02 pF, an open circuit, per band; 5000 pF closes it). The
+    coil and the capacitor have a value for each band. A band whose number is 0 is not used.
+    """
+    bands = [(round(p[f"band_{k}_m"]), k) for k in range(1, MAX_TAPS + 1) if round(p[f"band_{k}_m"]) > 0]
+    total = _tap_length(p)
+    loads = []
+    for j in range(1, MAX_TRAPS):  # the switch at the end of section j
+        reach = {band: _reach(p, band) for band, _ in bands}
+        values = {band: (5000.0 if reach[band] > j else 0.02) for band, _ in bands}
+        if bands:
+            loads.append(LumpedLoad(
+                id=f"switch_{j}_{arm.id}", type="capacitor", conductor_id=arm.id, q_factor=p["q_factor"], c_pf=5000.0,
+                position_norm=round(sum(p[f"section_{k}_m"] for k in range(1, j + 1)) / total, 4), per_band=values))
+    coil_pos = p["coil_pos"]
+    cap_pos = p["cap_pos"] if abs(p["cap_pos"] - coil_pos) >= 0.03 else min(coil_pos + 0.03, 0.98)
+    return [*loads,
+            LumpedLoad(id=f"coil_{arm.id}", type="coil", conductor_id=arm.id, position_norm=round(coil_pos, 4), l_uh=1.0,
+                       q_factor=p["q_factor"], per_band={b: p[f"l_uh_{k}"] for b, k in bands} or None),
+            LumpedLoad(id=f"capacitor_{arm.id}", type="capacitor", conductor_id=arm.id, position_norm=round(cap_pos, 4),
+                       c_pf=5000.0, q_factor=p["q_factor"], per_band={b: p[f"c_pf_{k}"] for b, k in bands} or None)]
 
 
 def _spread(p: dict[str, float]) -> list[tuple[int, float]]:
@@ -992,20 +1039,27 @@ def _make_variant(base: str, kind: str) -> Template:
         "multicap": {"loads": Param(3, 2, MAX_TRAPS, ""),
                      **{f"c_pf_{k}": Param(200, 10, 2000, "pF") for k in range(1, MAX_TRAPS + 1)},
                      **{f"pos_{k}": Param((0.2, 0.4, 0.6, 0.8)[k - 1], 0.05, 0.95, "") for k in range(1, MAX_TRAPS + 1)}},
+        "tapped": {"coil_pos": Param(0.85, 0.05, 0.95, ""), "cap_pos": Param(0.05, 0.03, 0.95, ""),
+                   **{f"section_{k}_m": Param((2.4, 1.1, 1.5, 3.0)[k - 1], 0.3, 30, "m") for k in range(1, MAX_TRAPS + 1)},
+                   **{f"band_{k}_m": Param((40, 20, 15, 10, 0, 0)[k - 1], 0, 160, "m") for k in range(1, MAX_TAPS + 1)},
+                   **{f"l_uh_{k}": Param(10, 0.01, 300, "uH") for k in range(1, MAX_TAPS + 1)},
+                   **{f"c_pf_{k}": Param(1000, 10, 5000, "pF") for k in range(1, MAX_TAPS + 1)}},
         "linear": {"fold_m": Param(1.0, 0.3, 6, "m"), "gap_m": Param(0.2, 0.1, 1.0, "m")},
     }[kind]
     params.update(extra)
     params["q_factor"] = Param(150, 10, 1000, "")
-    if kind == "multitrap":  # the sections set the length of the arms
+    if kind in ("multitrap", "tapped"):  # the sections set the length of the arms
         del params[length_param]
 
     def build_variant(o: np.ndarray, p: dict[str, float]) -> Antenna:
         base_values = {k: p[k] for k in template.params if k in p}
-        if kind == "multitrap":
-            base_values[length_param] = _trap_length(p) * LOADABLE[base][1]
+        if kind in ("multitrap", "tapped"):
+            base_values[length_param] = (_trap_length(p) if kind == "multitrap" else _tap_length(p)) * LOADABLE[base][1]
         antenna = template.build(o, base_values)
         arms = _arms(antenna)
-        if kind in ("multicoil", "multicap"):
+        if kind == "tapped":
+            loads = [x for arm in arms for x in _tapped_loads(arm, p)]
+        elif kind in ("multicoil", "multicap"):
             loads = [x for arm in arms for x in _chain_loads(arm, kind, p)]
         else:
             loads = [] if kind == "linear" else [x for arm in arms for x in _arm_loads(arm, kind, p)]

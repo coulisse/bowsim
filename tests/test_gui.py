@@ -371,3 +371,14 @@ def test_3d_double_click_sets_the_station_when_that_tool_is_active(window):
     window.view3d._double_clicked((100.0, 200.0, 0.0))
     origin = window.doc.project.project_meta.origin_wgs84
     assert origin.lat > 45.0 and origin.lon > 7.0 and window.tool == "select"
+
+
+def test_the_property_form_of_a_load_with_values_per_band_does_not_break(qtbot):
+    from bowsim.gui.forms import ModelForm
+    from bowsim.schema.models import LumpedLoad
+
+    load = LumpedLoad(id="c", type="coil", conductor_id="x", position_norm=0.5, l_uh=1.0, q_factor=100.0,
+                      per_band={40: 20.0})
+    form = ModelForm(load, lambda name, value: None, {})
+    qtbot.addWidget(form)
+    assert "per_band" not in form.editors and "l_uh" in form.editors

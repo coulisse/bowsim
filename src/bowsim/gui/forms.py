@@ -37,7 +37,7 @@ LABELS = {"from_": "From node", "to": "To node", "xyz": "Position X, Y, Z (m)", 
           "origin_wgs84": "Station position (WGS84)", "is_host": "My house", "points_xy": "Ends or outline X, Y (m)", "max_height_m": "Highest antenna point (m)",
           "base_m": "Height above ground (m)", "lat": "Latitude (°)", "lon": "Longitude (°)"}
 # Set by other controls: PV panels are drawn with the mouse, the station link by the Station menu.
-SKIP = {"building_id", "schema_version", "dem_geotiff_path", "pv_polygons_3d", "source", "estimated", "station_id", "station_name"}
+SKIP = {"building_id", "schema_version", "dem_geotiff_path", "pv_polygons_3d", "source", "estimated", "station_id", "station_name", "per_band"}
 CHOICES = {("Coax", "type"): [*CABLES, "custom"]}
 # Fields that hold references, edited through a list of existing ids.
 REFERENCES = {"from_": "node", "to": "node", "anchor_id": "anchor", "conductor_id": "conductor"}
