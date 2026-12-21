@@ -6,19 +6,19 @@ import itertools
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from bowsim import units
 from bowsim.gui import items as scene
-from bowsim.gui import tiles
+from bowsim.gui import theme, tiles
 from bowsim.gui.document import Document
 from bowsim.terrain_gis import enu
 
 AXES = {"plan": (0, 1), "front": (0, 2), "side": (1, 2)}
 COLOURS = {"building": "#ad1457", "pv": "#1a237e", "downpipe": "#546e7a", "obstacle": "#2e7d32",
            "anchor": "#6a1b9a", "box": "#c62828", "node": "#e65100", "conductor": "#e65100", "load": "#00838f",
-           "feed": "#d50000", "source": "#d50000", "cable": "#212121", "choke": "#0277bd", "radial": "#795548",
+           "feed": "#d50000", "source": "#d50000", "cable": "#78909c", "choke": "#0277bd", "radial": "#795548",
            "shack": "#37474f", "feature": "#00695c", "zone": "#2e9d3a", "boundary": "#d500f9",
            "earthwork": "#8d6e63"}
 MATERIAL = {"reinforced_concrete": "#9e9e9e", "brick": "#c1694f", "wood": "#a67c52", "metal_frame": "#78909c"}
@@ -42,7 +42,6 @@ class Canvas(QWidget):
         self.hover: np.ndarray | None = None
         self.drag = None  # (ref, vertex index, preview position, anchor id)
         self.pan_from = None
-        self.background: tuple[QImage, float, float, float] | None = None  # image, x, y, metres per pixel
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(250, 180)
@@ -95,14 +94,8 @@ class Canvas(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#fafafa"))
-        if self.background and self.projection == "plan":
-            image, x, y, mpp = self.background
-            top_left = self.to_screen((x, y + image.height() * mpp, 0))
-            painter.setOpacity(0.55)
-            painter.drawImage(QRectF(top_left.x(), top_left.y(), image.width() * mpp * self.scale,
-                                     image.height() * mpp * self.scale), image)
-            painter.setOpacity(1.0)
+        colours = theme.colours()
+        painter.fillRect(self.rect(), QColor(colours.plan_background))
         self._map(painter)
         self._grid(painter)
         errors = self.window_.problem_refs()
@@ -164,7 +157,7 @@ class Canvas(QWidget):
             if selected or house or not _imported(item):  # hundreds of imported names would hide the map
                 self._label(painter, item, mechanics, selected)
         self._preview(painter)
-        painter.setPen(QColor("#616161"))
+        painter.setPen(QColor(theme.colours().text))
         _h, _v = AXES[self.projection]
         painter.drawText(8, 16, {"plan": "Plan (X East, Y North)", "front": "Front elevation (X East, Z up)",
                                  "side": "Side elevation (Y North, Z up)"}[self.projection])
@@ -193,7 +186,7 @@ class Canvas(QWidget):
                 painter.setOpacity(0.85)
                 painter.drawImage(QRectF(self.to_screen((x[0], y[0], 0)), self.to_screen((x[1], y[1], 0))), image)
                 painter.setOpacity(1.0)
-        painter.setPen(QColor("#212121"))
+        painter.setPen(QColor(theme.colours().text))
         painter.drawText(self.rect().adjusted(0, 0, -6, -4), Qt.AlignmentFlag.AlignRight
                          | Qt.AlignmentFlag.AlignBottom, tiles.CREDIT)
 
@@ -209,18 +202,18 @@ class Canvas(QWidget):
             text = item.label
         if text:
             where = self.to_screen(np.mean(item.points, axis=0))
-            painter.setPen(QColor("#263238"))
+            painter.setPen(QColor(theme.colours().text))
             painter.drawText(where + QPointF(8, -6), text)
 
     def _grid(self, painter) -> None:
-        step = self.window_.grid_step()
+        step, colours = self.window_.grid_step(), theme.colours()
         while step * self.scale < 14:
             step *= 5
         for axis, size in ((0, self.width()), (1, self.height())):
             half = size / 2 / self.scale
             for value in np.arange(np.floor((self.centre[axis] - half) / step) * step,
                                    self.centre[axis] + half + step, step):
-                painter.setPen(QPen(QColor("#9e9e9e" if abs(value) < 1e-9 else "#e0e0e0"), 1))
+                painter.setPen(QPen(QColor(colours.axis if abs(value) < 1e-9 else colours.grid), 1))
                 if axis == 0:
                     x = self.width() / 2 + (value - self.centre[0]) * self.scale
                     painter.drawLine(QPointF(x, 0), QPointF(x, self.height()))

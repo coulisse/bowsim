@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import csv
+import json
+from importlib import resources
 
 import matplotlib
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from bowsim import units
+from bowsim.core_em import world_gain
 from bowsim.core_em.export import PLAIN_NUMBERS
 from bowsim.terrain_gis import earthworks
 
@@ -39,6 +43,18 @@ def plain_log_axis(axis) -> None:
 
     axis.set_major_formatter(FuncFormatter(text))
     axis.set_minor_formatter(FuncFormatter(text))
+
+
+def coastline() -> list[np.ndarray]:
+    """Natural Earth 1:110m coastlines (public domain), as longitude/latitude polylines."""
+    global _COAST
+    if _COAST is None:
+        text = (resources.files("bowsim.gui") / "data" / "coastline_110m.json").read_text(encoding="utf-8")
+        _COAST = [np.array(line) for line in json.loads(text)]
+    return _COAST
+
+
+_COAST: list[np.ndarray] | None = None
 
 
 def azimuth_cut(pattern: np.ndarray, elevation: float) -> tuple[np.ndarray, np.ndarray]:
@@ -132,13 +148,54 @@ class Chart(QWidget):
         self.figure = Figure(layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setMinimumHeight(320)
-        self.layout_.addWidget(self.canvas, 1)
+        self.zoom = 1.0
+        self.scroller = QScrollArea()
+        self.scroller.setWidgetResizable(True)
+        self.scroller.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroller.setWidget(self.canvas)
+        self.canvas.installEventFilter(self)
+        self.layout_.addWidget(self.scroller, 1)
         self.rows: list[list] = []  # data of the last drawing, for CSV export
-        for text, slot in (("Export PNG/SVG…", self.export_image), ("Export CSV…", self.export_csv)):
+        for text, tip, slot in (("Export PNG/SVG…", "Save the chart as an image", self.export_image),
+                                ("Export CSV…", "Save the plotted data", self.export_csv)):
             button = QPushButton(text)
+            button.setToolTip(tip)
             button.clicked.connect(slot)
             self.bar.addWidget(button)
         self.bar.addStretch(1)
+        for text, tip, slot in (("−", "Smaller (Ctrl + wheel)", lambda: self.zoom_by(1 / 1.25)),
+                                ("+", "Larger (Ctrl + wheel)", lambda: self.zoom_by(1.25)),
+                                ("Fit", "Fit the chart to the window", lambda: self.zoom_by(None))):
+            button = QPushButton(text)
+            button.setToolTip(tip)
+            button.setMaximumWidth(40)
+            button.clicked.connect(lambda _=False, f=slot: f())
+            self.bar.addWidget(button)
+
+    ZOOM_RANGE = (0.5, 4.0)
+
+    def zoom_by(self, factor: float | None) -> None:
+        """Resize the drawing inside a scrollable frame; ``None`` fits it to the window again."""
+        low, high = self.ZOOM_RANGE
+        self.zoom = 1.0 if factor is None else min(max(self.zoom * factor, low), high)
+        if abs(self.zoom - 1.0) < 1e-9:
+            self.scroller.setWidgetResizable(True)
+            self.canvas.setMinimumSize(0, 320)
+            self.canvas.setMaximumSize(16777215, 16777215)
+        else:
+            self.scroller.setWidgetResizable(False)
+            viewport = self.scroller.viewport().size()
+            self.canvas.setFixedSize(int(viewport.width() * self.zoom), int(max(viewport.height(), 320) * self.zoom))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.canvas and event.type() == QEvent.Type.Wheel and (
+                event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.zoom_by(1.1 if event.angleDelta().y() > 0 else 1 / 1.1)
+            return True
+        return super().eventFilter(watched, event)
+
+    def apply_theme(self) -> None:
+        self.figure.set_facecolor(matplotlib.rcParams["figure.facecolor"])
 
     def export_image(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export chart", "chart.png", "Images (*.png *.svg)")
@@ -361,9 +418,44 @@ class LineChart(Chart):
         self.rows = []
         if results and self.kind == "terrain":
             self._terrain(results)
+        elif results and self.kind == "world":
+            self._world()
         elif results:
             getattr(self, f"_{self.kind}")(self.figure.add_subplot(), results)
         self.canvas.draw_idle()
+
+    def _world(self) -> None:
+        origin = self.window_.doc.project.project_meta.origin_wgs84
+        axis = self.figure.add_subplot()
+        if origin is None:
+            axis.axis("off")
+            axis.text(0.5, 0.5, "Set the station position first (Station > Position on the map).", ha="center",
+                      va="center", transform=axis.transAxes)
+            return
+        elevation = self.window_.cut_angles()[0]
+        current = self.window_.current_result()
+        lons, lats, gain = world_gain.gain_map(current.full.pattern, origin.lat, origin.lon, elevation)
+        top = float(np.nanmax(gain))
+        image = axis.pcolormesh(lons, lats, gain, cmap="viridis", vmin=top - 30, vmax=top, shading="auto")
+        for line in coastline():
+            axis.plot(line[:, 0], line[:, 1], color=matplotlib.rcParams["text.color"], linewidth=0.5, alpha=0.7)
+        axis.plot([origin.lon], [origin.lat], "o", color="#d50000", markersize=6, label="station")
+        axis.set_xlim(-180, 180)
+        axis.set_ylim(-90, 90)
+        axis.set_aspect("equal")
+        axis.set_xticks(range(-180, 181, 60))
+        axis.set_yticks(range(-90, 91, 30))
+        axis.grid(alpha=0.25)
+        axis.set_xlabel("Longitude (°)", fontsize=8)
+        axis.set_ylabel("Latitude (°)", fontsize=8)
+        axis.tick_params(labelsize=8)
+        axis.legend(loc="lower left", fontsize=8)
+        self.figure.colorbar(image, ax=axis, label="Gain (dBi)", shrink=0.7)
+        axis.set_title(f"Antenna gain towards each place at {elevation:g}° take-off (Pattern view, Elevation slider)\n"
+                       "Where the antenna POINTS, not where signals ARRIVE: no ionosphere, path or time modelled",
+                       fontsize=8)
+        self.rows = [["longitude", "latitude", "gain_dbi"],
+                     *[(float(lo), float(la), float(g)) for la, row in zip(lats, gain) for lo, g in zip(lons, row)]]
 
     def _terrain(self, results) -> None:
         current = self.window_.current_result()
@@ -395,7 +487,8 @@ class LineChart(Chart):
         ground = dem.height(xx.ravel(), yy.ravel()).reshape(xx.shape) if dem else 0.0
         relief = np.where(covered, base + ground + earthworks.height(edits, xx, yy), np.nan)
         image = axis.pcolormesh(xx / 1000, yy / 1000, relief, cmap="terrain", shading="auto")
-        axis.contour(xx / 1000, yy / 1000, relief, levels=12, colors="k", linewidths=0.3, alpha=0.5)
+        axis.contour(xx / 1000, yy / 1000, relief, levels=12, colors=matplotlib.rcParams["text.color"], linewidths=0.3,
+                     alpha=0.5)
         self.figure.colorbar(image, ax=axis, label="Altitude (m)", shrink=0.85)
         a = np.radians(key)
         axis.plot([-radius * np.sin(a) / 1000, radius * np.sin(a) / 1000],

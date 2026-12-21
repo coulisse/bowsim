@@ -22,6 +22,19 @@ class Cancelled(EngineError):
     pass
 
 
+def wait_for(proc: subprocess.Popen, cancel: threading.Event, timeout_s: float) -> None:
+    """Wait for a solver process; kill it on cancel or timeout."""
+    deadline = time.monotonic() + timeout_s
+    while proc.poll() is None:
+        if cancel.is_set() or time.monotonic() > deadline:
+            proc.kill()
+            proc.wait()
+            if cancel.is_set():
+                raise Cancelled("simulation cancelled")
+            raise EngineError(f"NEC run exceeded {timeout_s:g} s")
+        time.sleep(0.01)
+
+
 class NecEngine(ABC):
     executable: str  # what make_engine needs to build the same engine in another process
 
@@ -54,15 +67,7 @@ class Nec2ppEngine(NecEngine):
             with log.open("w") as stderr:
                 proc = subprocess.Popen([self.executable, "-i", str(source), "-o", str(output)], env=self.env,
                                         stdout=stderr, stderr=stderr, cwd=directory)
-                deadline = time.monotonic() + self.timeout_s
-                while proc.poll() is None:
-                    if self.cancel.is_set() or time.monotonic() > deadline:
-                        proc.kill()
-                        proc.wait()
-                        if self.cancel.is_set():
-                            raise Cancelled("simulation cancelled")
-                        raise EngineError(f"NEC run exceeded {self.timeout_s:g} s")
-                    time.sleep(0.01)
+                wait_for(proc, self.cancel, self.timeout_s)
             if proc.returncode != 0 or not output.exists():
                 raise EngineError(f"NEC failed (exit {proc.returncode}): {log.read_text(errors='replace').strip()}")
             return parse_output(output.read_text(errors="replace"))

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from pyvistaqt import QtInteractor
 
 from bowsim.gui import items as scene
-from bowsim.gui import tiles
+from bowsim.gui import theme, tiles
 from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE
 from bowsim.schema.footprint import balcony_outline, contains
 from bowsim.terrain_gis import earthworks, enu
@@ -284,7 +284,11 @@ class View3D(QWidget):
         layout.addWidget(strip)
         self.plotter = QtInteractor(self)
         layout.addWidget(self.plotter, 1)
-        self.plotter.set_background("white")
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet("color:palette(mid); padding:2px")
+        layout.addWidget(self.hint)
+        self.apply_theme()
         self.plotter.add_axes(xlabel="East", ylabel="North", zlabel="Up")
         self.actors: dict[str, object] = {}
         self._first = True
@@ -318,9 +322,10 @@ class View3D(QWidget):
         left, right = ("rotate", "pan") if self.turn.isChecked() else ("pan", "rotate")
         self.plotter.enable_custom_trackball_style(left=left, middle="pan", right=right, shift_left=right,
                                                    shift_right=left)
-        self.plotter.setToolTip(f"Left drag: {'turn' if left == 'rotate' else 'move'} · Right drag: "
-                                f"{'move' if left == 'rotate' else 'turn'} · Wheel: zoom · "
-                                "Double click: edit a building, or centre here")
+        turn, move = ("Left drag", "Right drag") if left == "rotate" else ("Right drag", "Left drag")
+        self.hint.setText(f"{turn}: turn · {move} or Shift + {turn.lower()}: pan (move) · Wheel: zoom · "
+                          "Double click: edit a building, or centre here")
+        self.plotter.setToolTip(self.hint.text())
 
     def keep_level(self) -> None:
         """Keep the horizon level and the view above the ground: the trackball otherwise rolls and flips."""
@@ -356,13 +361,13 @@ class View3D(QWidget):
         self._detail_timer.start()
 
     def fit_view(self) -> None:
-        self.plotter.reset_camera()
+        self.frame()
         self.keep_level()
         self.update_detail()
 
     def _extent_changed(self) -> None:
         self.refresh()
-        self.plotter.reset_camera()
+        self.frame()
         self.update_detail()
 
     def _double_clicked(self, point) -> None:
@@ -424,14 +429,44 @@ class View3D(QWidget):
         else:
             self.plotter.enable_parallel_projection()
             {"xy": self.plotter.view_xy, "xz": self.plotter.view_xz, "yz": self.plotter.view_yz}[view]()
-        self.plotter.reset_camera()
+        self.frame()
         self.update_detail()
 
     def _add(self, name: str, mesh, **kwargs) -> None:
         kwargs.setdefault("pickable", not name.startswith(("lobe", "cut", "ground", "detail")))
         self.actors[name] = self.plotter.add_mesh(mesh, name=name, reset_camera=False, render=False, **kwargs)
 
+    def apply_theme(self) -> None:
+        colours = theme.colours()
+        self.plotter.set_background(colours.view3d_background)
+        self.plotter.render()
+
+    def frame(self) -> None:
+        """Fit the camera to the station and antenna, not to the (much larger) ground and map."""
+        points = [p for i in scene.items(self.doc.project) if scene.LAYER_OF[i.ref[0]] not in self.doc.hidden
+                  for p in i.points]
+        if not points:
+            self.plotter.reset_camera()
+            return
+        low, high = np.min(points, axis=0) - 2, np.max(points, axis=0) + 2
+        self.plotter.reset_camera(bounds=(low[0], high[0], low[1], high[1], low[2], high[2]))
+
     def refresh(self) -> None:
+        view = None if self._first else self._camera_state()
+        self._rebuild()
+        if view is not None:
+            self._restore_camera(view)
+
+    def _camera_state(self) -> tuple:
+        c = self.plotter.camera
+        return c.position, c.focal_point, c.up, c.view_angle, c.parallel_scale
+
+    def _restore_camera(self, state: tuple) -> None:
+        c = self.plotter.camera
+        c.position, c.focal_point, c.up, c.view_angle, c.parallel_scale = state
+        self.plotter.reset_camera_clipping_range()
+
+    def _rebuild(self) -> None:
         for actor in self.actors.values():
             self.plotter.remove_actor(actor, render=False)
         self.actors.clear()
@@ -516,7 +551,7 @@ class View3D(QWidget):
             self._picking = True
         if self._first:
             self.plotter.view_isometric()
-            self.plotter.reset_camera()
+            self.frame()
             self._first = False
         self.update_detail()
 

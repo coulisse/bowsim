@@ -70,7 +70,9 @@ A few numeric values are quoted, with attribution, from:
 - Ground constants: L. B. Cebik (W4RNL), "A Ground Is Just a Ground", adapted from The ARRL Antenna Book.
 - Brick and wood parameters: Recommendation ITU-R P.2040.
 
-No map or elevation data is included.
+One map dataset is included, in the public domain: **Natural Earth** 1:110m coastlines
+(<https://www.naturalearthdata.com>), simplified to two decimals, in `src/bowsim/gui/data/coastline_110m.json`.
+It is used only to draw the world map of antenna gain. No elevation data is included.
 
 ## Data downloaded at run time (at the user's request)
 

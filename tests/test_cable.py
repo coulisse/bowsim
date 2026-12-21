@@ -34,7 +34,7 @@ def test_the_cable_goes_round_the_house_not_through_it():
     points = plan(coax)
     footprint = np.array(HOUSE)
     for a, b in itertools.pairwise(points[1:-1]):  # the first leg is the one through the wall
-        assert not cable._crosses(a[:2], b[:2], footprint)
+        assert not cable._Walls([footprint]).blocked(a[:2], np.array([b[:2]]))[0]
     assert any(p[0] > 10 or p[0] < 0 for p in points)  # it passes a corner
     assert np.allclose(points[-1], [5.0, 15.0, 5.0])
 

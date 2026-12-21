@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QColor, QImage, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -41,7 +41,7 @@ from bowsim.core_em.engine import PYNEC, EngineError, NecEngine, make_engine
 from bowsim.core_em.export import export_all
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_project
-from bowsim.gui import dialogs, environment
+from bowsim.gui import dialogs, environment, theme, tiles
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
@@ -136,6 +136,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.settings = QSettings("BowSim", "BowSim")
         stored_unit = str(self.settings.value("length_unit", "m"))
         units.set_unit(stored_unit if stored_unit in units.UNITS else "m")
+        theme.apply(str(self.settings.value("theme", "system")))
         self.tiles: TileSource | None = None
         self.download: environment.Download | None = None
         self._dem: tuple | None = None
@@ -161,14 +162,14 @@ class MainWindow(Workspaces, QMainWindow):
         self.views = {name: Canvas(self.doc, self, name) for name in ("plan", "front", "side")}
         self.summary = QTableWidget()
         self.patterns = PatternChart(self)
-        self.charts = {k: LineChart(self, k) for k in ("swr", "rx", "losses", "currents", "terrain")}
+        self.charts = {k: LineChart(self, k) for k in ("swr", "rx", "losses", "currents", "terrain", "world")}
         self.report = QListWidget()
         self.problems = QListWidget()
         self.stale = QLabel("The model changed after this simulation: the results are STALE.")
         self.stale.setStyleSheet("background:#ffcc80; color:black; padding:4px; font-weight:bold")
         self.frequency = dialogs.QComboBox()
         self.frequency.setToolTip("The simulated frequency shown in the result views")
-        self.frequency.currentIndexChanged.connect(lambda _: self.show_results(keep_frequency=True))
+        self.frequency.currentIndexChanged.connect(lambda _: self.show_results())
 
         # One working area: the drawing views and the result views share it (optionally side by side).
         self.area = ViewArea()
@@ -177,6 +178,7 @@ class MainWindow(Workspaces, QMainWindow):
             self.area.add(name, title, widget, "draw")
         for name, title, widget in (("pattern", "Pattern", self.patterns),
                                     ("terrain", "Terrain", self.charts["terrain"]),
+                                    ("world", "World map", self.charts["world"]),
                                     ("swr", "SWR", self.charts["swr"]), ("rx", "R/X", self.charts["rx"]),
                                     ("losses", "Losses", self.charts["losses"]),
                                     ("currents", "Currents", self.charts["currents"]),
@@ -231,11 +233,13 @@ class MainWindow(Workspaces, QMainWindow):
             canvas.cursor_moved.connect(self.cursor_label.setText)
         self.doc.changed.connect(self._changed)
         self.doc.saved.connect(self._title)
+        self.doc.saved.connect(lambda: self.doc.path and self.station is None and self._remember(self.doc.path))
         self.doc.selection_changed.connect(self._selection_changed)
         self.doc.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.doc.changed.connect(self.update_environment_status)
         self.patterns.angles_changed.connect(self.view3d.refresh)
         self.patterns.angles_changed.connect(self.charts["terrain"].refresh)
+        self.patterns.angles_changed.connect(self.charts["world"].refresh)
         self._changed()
         self._selection_changed()
         self.check_model()
@@ -270,6 +274,9 @@ class MainWindow(Workspaces, QMainWindow):
         antenna_files.append(self._action(file, "Import .nec antenna…", self.import_nec))
         antenna_files.append(self._action(file, "Export .nec…", self.export_nec))
         antenna_files.append(self._action(file, "Export results (CSV, JSON, PNG, HTML)…", self.export_results))
+        file.addSeparator()
+        self.recent_menu = file.addMenu("Open recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
         file.addSeparator()
         self._action(file, "Quit", self.close, "Ctrl+Q")
 
@@ -363,8 +370,6 @@ class MainWindow(Workspaces, QMainWindow):
         panels = view.addMenu("Panels")
         for dock in self.docks.values():
             panels.addAction(dock.toggleViewAction())
-        self._action(view, "Load background image…", self.load_background)
-        self._action(view, "Remove background image", lambda: self._background(None))
         settings = menu.addMenu("&Settings")
         lengths = settings.addMenu("Length unit")
         group = QActionGroup(self)
@@ -373,7 +378,16 @@ class MainWindow(Workspaces, QMainWindow):
             action.triggered.connect(lambda _=False, k=key: self.set_length_unit(k))
             group.addAction(action)
             lengths.addAction(action)
+        looks = settings.addMenu("Theme")
+        look_group = QActionGroup(self)
+        for key, name in theme.MODES.items():
+            action = QAction(name, self, checkable=True, checked=theme.mode() == key)
+            action.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+            look_group.addAction(action)
+            looks.addAction(action)
+        self._action(settings, "Map tile URL…", self.choose_tile_url)
         help_ = menu.addMenu("&Help")
+        self._action(help_, "About BowSim", self.about)
         self._action(help_, "Data sources and attribution", lambda: QMessageBox.information(
             self, "Attribution", f"{OSM_CREDIT}\n\n{DEM_CREDIT}"))
         self._action(help_, "Licence", lambda: LicenseDialog(self).exec())
@@ -424,10 +438,41 @@ class MainWindow(Workspaces, QMainWindow):
     # --- environment ------------------------------------------------------
     def _tile_source(self) -> TileSource:
         if self.tiles is None:
-            self.tiles = TileSource()
+            self.tiles = TileSource(self.tile_url())
             self.tiles.arrived.connect(self._tile_arrived)
             self.tiles.requested.connect(self.update_environment_status, Qt.ConnectionType.QueuedConnection)
         return self.tiles
+
+    def set_theme(self, mode: str) -> None:
+        self.settings.setValue("theme", mode)
+        theme.apply(mode)
+        for chart in self.charts.values():
+            chart.apply_theme()
+        self.patterns.apply_theme()
+        self.view3d.apply_theme()
+        for canvas in self.views.values():
+            canvas.update()
+        self.show_results()
+
+    def tile_url(self) -> str:
+        url = str(self.settings.value("tile_url", tiles.URL))
+        return url if tiles.valid_url(url) else tiles.URL
+
+    def choose_tile_url(self) -> None:
+        text, ok = QInputDialog.getText(
+            self, "Map tile URL", "Template with {z}, {x} and {y} (empty: OpenStreetMap standard).\n"
+            "Follow the usage policy of the server you choose.", text=self.tile_url())
+        if not ok:
+            return
+        text = text.strip() or tiles.URL
+        if not tiles.valid_url(text):
+            QMessageBox.warning(self, "Map tile URL", "The URL must start with http:// or https:// and contain "
+                                "{z}, {x} and {y}.")
+            return
+        self.settings.setValue("tile_url", text)
+        if self.tiles:
+            self.tiles.set_url(text)
+        self.doc.message.emit(f"Map tiles from {text}")
 
     def map_source(self) -> TileSource | None:
         return self.tiles if self.map_action.isChecked() else None
@@ -875,23 +920,7 @@ class MainWindow(Workspaces, QMainWindow):
     def fit(self) -> None:
         for canvas in self.views.values():
             canvas.fit()
-        self.view3d.plotter.reset_camera()
-
-    def load_background(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Background image", "", "Images (*.png *.jpg *.jpeg)")
-        if not path:
-            return
-        image = QImage(path)
-        if image.isNull():
-            QMessageBox.warning(self, "Background image", "The file is not a readable image.")
-            return
-        dialog = dialogs.BackgroundDialog(self, image.width())
-        if dialog.exec():
-            self._background((image, dialog.x.value(), dialog.y.value(), dialog.width_m.value() / image.width()))
-
-    def _background(self, value) -> None:
-        self.views["plan"].background = value
-        self.views["plan"].update()
+        self.view3d.fit_view()
 
     # --- files ------------------------------------------------------------
     def _confirm_discard(self) -> bool:
@@ -924,10 +953,51 @@ class MainWindow(Workspaces, QMainWindow):
                 return
             self._clear_results()
             self.doc.reset(project, path)
+            self._remember(path)
             if problem:
                 self.doc.message.emit(problem)
                 QMessageBox.warning(self, "Station not found", problem)
             self.fit()
+
+    RECENT_MAX = 10
+
+    def recent_files(self) -> list[str]:
+        value = self.settings.value("recent_files", [])
+        return [str(p) for p in ([value] if isinstance(value, str) else value or [])]
+
+    def _remember(self, path: str) -> None:
+        paths_ = [path, *(p for p in self.recent_files() if p != path)][:self.RECENT_MAX]
+        self.settings.setValue("recent_files", paths_)
+
+    def _fill_recent(self) -> None:
+        self.recent_menu.clear()
+        existing = [p for p in self.recent_files() if Path(p).exists()]
+        for path in existing:
+            action = self.recent_menu.addAction(Path(path).name)
+            action.setToolTip(path)
+            action.setStatusTip(path)
+            action.triggered.connect(lambda _=False, p=path: self.open_recent(p))
+        if not existing:
+            self.recent_menu.addAction("(none)").setEnabled(False)
+        else:
+            self.recent_menu.addSeparator()
+            self.recent_menu.addAction("Clear list").triggered.connect(
+                lambda: self.settings.setValue("recent_files", []))
+
+    def open_recent(self, path: str) -> None:
+        if self.leave_station() and self._confirm_discard():
+            self.open(path)
+
+    def about(self) -> None:
+        QMessageBox.about(
+            self, "About BowSim",
+            "<b>BowSim</b>: HF antenna simulator and optimiser (NEC-2).<br><br>"
+            "Author: Corrado Gerbaldo, IU1BOW.<br>"
+            "This software was developed with the assistance of generative AI (Claude, by Anthropic): code, "
+            "tests and documentation were largely AI-generated, and results are not independently validated "
+            "unless stated.<br><br>Project page: "
+            "<a href='https://github.com/coulisse/bowsim'>github.com/coulisse/bowsim</a><br>"
+            "Licence: GPL-3.0-or-later (Help ▸ Licence).")
 
     def save(self, save_as: bool = False) -> None:
         if self.station is not None:
@@ -1110,7 +1180,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.precision_bar.setVisible(any(n in self.area.names("draw") for n in shown))
         self.frequency.setVisible(bool(self.results) and any(n in self.area.names("results") for n in shown))
 
-    def show_results(self, keep_frequency: bool = False) -> None:
+    def show_results(self) -> None:
         for name in self.area.names("results"):
             self.area.set_enabled(name, bool(self.results) or name == "checks")
         self._views_changed()
@@ -1205,7 +1275,9 @@ class MainWindow(Workspaces, QMainWindow):
 
     def _title(self) -> None:
         kind = "station " if self.station else ""
-        self.setWindowTitle(f"BowSim: {kind}{self.doc.project.project_meta.name}{' *' if self.doc.dirty else ''}")
+        file = f" [{Path(self.doc.path).name}]" if self.doc.path else ""
+        self.setWindowTitle(
+            f"BowSim: {kind}{self.doc.project.project_meta.name}{file}{' *' if self.doc.dirty else ''}")
 
     def _fill_tree(self) -> None:
         self.tree.blockSignals(True)

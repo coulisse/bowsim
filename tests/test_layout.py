@@ -156,7 +156,7 @@ def test_3d_view_turns_with_the_left_button(window, qtbot):
 
     window.area.show_view("3d")
     view = window.view3d
-    assert view.turn.isChecked() and "Left drag: turn" in view.plotter.toolTip()
+    assert view.turn.isChecked() and "Left drag: turn" in view.plotter.toolTip() and "Shift" in view.hint.text()
     view.set_view("iso")
     window.show()
     qtbot.wait(100)
@@ -172,7 +172,7 @@ def test_3d_view_turns_with_the_left_button(window, qtbot):
     assert np.linalg.norm(after - before) > 0.5  # the camera moved round the scene
     assert np.linalg.norm(after - focal) == pytest.approx(np.linalg.norm(before - focal), rel=0.05)  # it turned, not zoomed
     view.turn.setChecked(False)
-    assert "Left drag: move" in view.plotter.toolTip()
+    assert "Left drag or Shift + right drag: pan" in view.hint.text() and "Shift" in view.hint.text()
 
 
 def test_every_template_can_be_inserted_from_the_dialog(qtbot):

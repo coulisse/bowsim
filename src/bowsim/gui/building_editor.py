@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from pyvistaqt import QtInteractor
 
 from bowsim.gui import items as scene
+from bowsim.gui import theme
 from bowsim.gui.forms import ModelForm
 from bowsim.gui.unitspin import LengthSpin
 from bowsim.gui.view3d import building_mesh, feature_mesh, map_texture
@@ -151,7 +152,7 @@ class BuildingEditor(QDialog):
         close.clicked.connect(self.accept)
         right.addWidget(close)
 
-        self.plotter.set_background("white")
+        self.plotter.set_background(theme.colours().view3d_background)
         self.plotter.add_axes(xlabel="East", ylabel="North", zlabel="Up")
         self.plotter.enable_custom_trackball_style(left="pan", middle="pan", right="rotate", shift_left="rotate",
                                                    shift_right="pan")

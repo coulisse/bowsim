@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added (appearance, files, maps)
+- Settings > Theme: follow the system, light or dark. The charts, the plan view and the 3D view follow it.
+- World map view (results): the gain of the antenna towards every place on Earth at one take-off angle, on a plain
+  planisphere with Natural Earth coastlines (public domain, bundled). It shows where the antenna points, NOT where
+  signals arrive: no ionosphere, path length or time is modelled (spherical-Earth great-circle bearing).
+- Charts: -, + and Fit buttons (and Ctrl + wheel) resize every chart inside a scrollable frame.
+- File > Open recent (last 10 files); the window title shows the file name; Help > About names the author and says
+  the software was developed with AI, with a link to the GitHub page.
+- Settings > Map tile URL: the tile server template, with the OpenStreetMap standard server as the default.
+- 3D view: a line under the view explains the mouse (drag turns, Shift + drag or the other button pans, wheel zooms);
+  the camera is kept when the scene is redrawn, and Fit frames the station, not the whole map.
+
+### Removed
+- "Load background image" and "Remove background image" (use the map background instead).
+
 ### Changed
 - Two views: each pane has the same chooser (the buttons are for one view), either pane can show any view, both
   have a frame and the same width (a pane no longer takes the width of the widest view it ever showed); the 3D

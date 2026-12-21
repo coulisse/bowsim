@@ -14,7 +14,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetwork
 
 from bowsim.terrain_gis.osm import USER_AGENT
 
-URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"  # the default; Settings can replace it
 CREDIT = "© OpenStreetMap contributors"
 MAX_PENDING = 6
 
@@ -39,8 +39,9 @@ class TileSource(QObject):
     arrived = Signal()
     requested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, url: str = URL) -> None:
         super().__init__()
+        self.url = url
         self.manager = QNetworkAccessManager(self)
         cache = QNetworkDiskCache(self)
         cache.setCacheDirectory(QStandardPaths.writableLocation(
@@ -49,6 +50,12 @@ class TileSource(QObject):
         self.images: dict[tuple[int, int, int], QImage] = {}
         self.pending: set[tuple[int, int, int]] = set()
         self.failed: set[tuple[int, int, int]] = set()
+
+    def set_url(self, url: str) -> None:
+        self.url = url
+        self.images.clear()
+        self.failed.clear()
+        self.arrived.emit()
 
     def status(self) -> str:
         if self.pending:
@@ -64,7 +71,7 @@ class TileSource(QObject):
             return self.images[key]
         if key not in self.pending and key not in self.failed and len(self.pending) < MAX_PENDING:
             self.pending.add(key)
-            request = QNetworkRequest(QUrl(URL.format(z=zoom, x=x, y=y)))
+            request = QNetworkRequest(QUrl(self.url.format(z=zoom, x=x, y=y)))
             request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, USER_AGENT)
             reply = self.manager.get(request)
             reply.finished.connect(lambda: self._finished(key, reply))
@@ -82,3 +89,8 @@ class TileSource(QObject):
             self.failed.add(key)
         reply.deleteLater()
         self.arrived.emit()
+
+
+def valid_url(url: str) -> bool:
+    """A tile template needs the three placeholders and an http(s) scheme."""
+    return url.startswith(("http://", "https://")) and all(f"{{{k}}}" in url for k in "zxy")

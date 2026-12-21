@@ -157,14 +157,4 @@ class TransformDialog(Form):
             self.form.addRow(text, widget)
 
 
-class BackgroundDialog(Form):
-    def __init__(self, parent, width_px: int) -> None:
-        super().__init__(parent, "Scale the background image")
-        self.width_m = length_spin(50.0, 0.1, 1e5)
-        self.x, self.y = length_spin(-25.0), length_spin(-25.0)
-        for text, widget in ((f"Real width of the image ({width_px} px)", self.width_m),
-                             ("X of the lower-left corner", self.x), ("Y of the lower-left corner", self.y)):
-            self.form.addRow(text, widget)
-
-
 BAND_LIMITS = dict(BANDS)

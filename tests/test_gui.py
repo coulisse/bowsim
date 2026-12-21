@@ -466,3 +466,67 @@ def test_log_axis_ticks_are_plain_numbers():
     axis.figure.canvas.draw()
     labels = [t.get_text() for t in axis.get_yticklabels(minor=True)] + [t.get_text() for t in axis.get_yticklabels()]
     assert not any("10^" in t or "×" in t or "\\times" in t for t in labels)
+
+
+def test_dark_theme_reaches_charts_plan_and_3d(window, qtbot):
+    import matplotlib
+
+    from bowsim.gui import theme
+    try:
+        window.set_theme("dark")
+        qtbot.wait(50)
+        assert theme.dark()
+        assert matplotlib.rcParams["figure.facecolor"] == theme.DARK.chart_background
+        assert window.charts["swr"].figure.get_facecolor()[:3] != (1.0, 1.0, 1.0)
+        assert window.settings.value("theme") == "dark"
+        window.set_theme("light")
+        qtbot.wait(50)
+        assert not theme.dark()
+        assert matplotlib.rcParams["figure.facecolor"] == matplotlib.rcParamsDefault["figure.facecolor"]
+    finally:
+        window.set_theme("light")
+
+
+def test_chart_zoom_buttons_and_ctrl_wheel(window):
+    chart = window.charts["swr"]
+    chart.zoom_by(1.25)
+    assert chart.zoom == 1.25 and chart.canvas.width() > chart.scroller.viewport().width()
+    chart.zoom_by(None)
+    assert chart.zoom == 1.0 and chart.scroller.widgetResizable()
+    for _ in range(30):
+        chart.zoom_by(1.25)
+    assert chart.zoom == chart.ZOOM_RANGE[1]
+
+
+def test_recent_files_title_and_tile_url(window, tmp_path):
+    from bowsim.gui import tiles
+    window.settings.setValue("recent_files", [])
+    for name in ("a.json", "b.json", "a.json"):
+        window._remember(str(tmp_path / name))
+    assert [p.rsplit("/", 1)[1] for p in window.recent_files()] == ["a.json", "b.json"]
+    window.doc.path = str(tmp_path / "mine.json")
+    window._title()
+    assert "[mine.json]" in window.windowTitle()
+    assert tiles.valid_url(tiles.URL) and not tiles.valid_url("https://x/{z}/{x}.png")
+    assert window.tile_url() == tiles.URL
+    window.settings.setValue("recent_files", [])
+
+
+def test_world_map_chart_draws_gain_towards_places(window, monkeypatch):
+    from types import SimpleNamespace
+
+    from test_world_gain import _pattern
+
+    from bowsim.schema.models import Origin
+    fake = SimpleNamespace(f_mhz=14.0, full=SimpleNamespace(pattern=_pattern(90.0), terrain_profiles=None))
+    chart = window.charts["world"]
+    meta = window.doc.project.project_meta
+    meta.origin_wgs84 = None  # set directly: an edit would redraw every view with the fake result
+    window.results = [fake]
+    monkeypatch.setattr(window, "current_result", lambda: fake)
+    chart.refresh()
+    assert not chart.rows  # asks for a position instead of inventing one
+    meta.origin_wgs84 = Origin(lat=45.0, lon=8.0, alt_m=100)
+    chart.refresh()
+    assert chart.rows[0] == ["longitude", "latitude", "gain_dbi"] and len(chart.rows) > 1000
+    window.results = []

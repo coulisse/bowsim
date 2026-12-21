@@ -16,12 +16,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 import numpy as np
 
-from bowsim.core_em.engine import Cancelled, EngineError, NecEngine
+from bowsim.core_em.engine import EngineError, NecEngine, wait_for
 from bowsim.core_em.parser import NecResult
 
 C_NEC = 299.8  # nec2++ uses this value for the wavelength: lambda = 299.8 / f(MHz)
@@ -216,15 +215,7 @@ class PyNecEngine(NecEngine):
             with log.open("w") as stderr:
                 proc = subprocess.Popen([sys.executable, "-I", "-m", "bowsim.core_em.pynec_engine", str(source),
                                          str(output)], stdout=stderr, stderr=stderr, cwd=directory)
-                deadline = time.monotonic() + self.timeout_s
-                while proc.poll() is None:
-                    if self.cancel.is_set() or time.monotonic() > deadline:
-                        proc.kill()
-                        proc.wait()
-                        if self.cancel.is_set():
-                            raise Cancelled("simulation cancelled")
-                        raise EngineError(f"NEC run exceeded {self.timeout_s:g} s")
-                    time.sleep(0.01)
+                wait_for(proc, self.cancel, self.timeout_s)
             if proc.returncode != 0 or not output.exists():
                 raise EngineError(f"PyNEC failed (exit {proc.returncode}): {log.read_text(errors='replace').strip()[-800:]}")
             with np.load(output) as data:

@@ -118,7 +118,7 @@ Graphical application (M2):
 - One window with project tree, 3D view, plan and elevation views, property forms and results.
 - Mouse drawing of buildings, PV panels, downpipes, trees, poles, overhead lines, anchors, forbidden
   volumes, shack, cable, wires, loads, stubs, sources, chokes and radials; template insertion.
-- Snapping, numeric entry, measure, move/rotate/copy, layers, undo/redo, background image.
+- Snapping, numeric entry, measure, move/rotate/copy, layers, undo/redo.
 - Live checks, wire lengths and anchor loads; background simulation with progress and cancel.
 - 3D lobe (full, reference, difference), polar cuts, SWR, R/X, losses, currents; export.
 
@@ -363,7 +363,7 @@ sync, property edits, delete, move, rotate, copy, undo/redo, layer lock, templat
 reopen, simulation, chart data, 3D modes, stale mark, cancel.
 
 **Still to be tested by hand:** real mouse use of orbit, pan and zoom; picking in the 3D view; PV,
-downpipe, overhead line, shack, radial, trap, stub and source tools; measure; background image; file
+downpipe, overhead line, shack, radial, trap, stub and source tools; measure; file
 dialogs, .nec import/export and result export from the menus; fluidity on integrated graphics; the
 position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, and 3D with many buildings.
 
@@ -393,6 +393,15 @@ position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, 
 
 Simulations do not replace measurements or electrical, mechanical, lightning and RF exposure safety
 checks, and do not guarantee regulatory compliance.
+
+## Appearance, maps and help
+
+Settings > Theme switches between light, dark and the system look (charts and views included). Settings > Map tile
+URL changes the tile server (default: the OpenStreetMap standard server; follow the policy of the server you use).
+The World map result view shows the antenna gain towards each place at one take-off angle: it shows where the antenna
+points, not where signals arrive. File > Open recent lists the last ten files. Help > About names the author,
+Corrado Gerbaldo (IU1BOW), and states that the software was developed with the assistance of AI. Project page:
+<https://github.com/coulisse/bowsim>.
 
 ## Licence and contributing
 

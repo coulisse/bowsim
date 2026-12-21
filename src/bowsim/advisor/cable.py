@@ -64,11 +64,6 @@ def _corners(polygon: np.ndarray, margin: float) -> list[np.ndarray]:
     return out
 
 
-def _crosses(a: np.ndarray, b: np.ndarray, polygon: np.ndarray) -> bool:
-    """Does the segment go through the building (touching a wall does not count)?"""
-    return bool(_Walls([polygon]).blocked(a, np.array([b]))[0])
-
-
 class _Walls:
     """The walls of some buildings as arrays, to test many segments at once."""
 
