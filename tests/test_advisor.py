@@ -211,3 +211,15 @@ def test_dialog_table_fills_while_the_search_runs(window, qtbot, engine, monkeyp
     assert dialog.sheet.toPlainText()
     qtbot.waitUntil(lambda: dialog.start_button.isEnabled(), timeout=300000)
     assert dialog.table.rowCount() == 2
+
+
+def test_long_status_does_not_stretch_the_dialog(window, qtbot):
+    dialog = AdvisorDialog(window)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    before = dialog.sizeHint().height()
+    dialog.status.setText("\n".join(f"Antenna {i}: the best design fails the average gain test (0.00)"
+                                    for i in range(80)))
+    qtbot.wait(50)
+    assert dialog.sizeHint().height() <= before + 5
+    assert dialog.height() <= dialog.screen().availableGeometry().height()

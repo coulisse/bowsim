@@ -43,6 +43,9 @@ class Origin(Model):
 class ProjectMeta(Model):
     name: str
     quality_preset: Preset = "balanced"
+    gain_tolerance: float = Field(0.2, ge=0.01, le=100, description="The model is refused when the average gain "
+                                  "test departs from 1 by more than this (NEC-2 guidance: 0.2); a large value "
+                                  "only warns")
     origin_wgs84: Origin | None = None
     station_id: str | None = None  # entry of the station library this project uses
     station_name: str = ""

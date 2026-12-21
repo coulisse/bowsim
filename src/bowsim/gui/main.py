@@ -1011,7 +1011,8 @@ class MainWindow(Workspaces, QMainWindow):
         return make_engine(self.solver())
 
     def simulate_dialog(self) -> None:
-        dialog = dialogs.SimulateDialog(self, self.doc.project.project_meta.quality_preset, self.band_limits)
+        dialog = dialogs.SimulateDialog(self, self.doc.project.project_meta.quality_preset, self.band_limits,
+                                        self.doc.project.project_meta.gain_tolerance)
         if not dialog.exec():
             return
         try:
@@ -1020,6 +1021,9 @@ class MainWindow(Workspaces, QMainWindow):
             QMessageBox.warning(self, "Simulate", str(error))
             return
         self.band_limits = dialog.band_limits()
+        tolerance = dialog.tolerance.value()
+        if tolerance != self.doc.project.project_meta.gain_tolerance:
+            self.doc.edit(lambda p: setattr(p.project_meta, "gain_tolerance", tolerance))
         self.start_simulation(frequencies, dialog.preset.currentText(), dialog.convergence.isChecked())
 
     def start_simulation(self, frequencies: list[float], preset: str, convergence: bool = True) -> bool:

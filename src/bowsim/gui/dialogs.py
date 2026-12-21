@@ -42,7 +42,8 @@ class Form(QDialog):
 
 
 class SimulateDialog(Form):
-    def __init__(self, parent, preset: str, limits: dict[int, tuple[float, float]]) -> None:
+    def __init__(self, parent, preset: str, limits: dict[int, tuple[float, float]],
+                 gain_tolerance: float = 0.2) -> None:
         super().__init__(parent, "Simulate")
         self.limits = limits
         self.preset = QComboBox()
@@ -64,6 +65,11 @@ class SimulateDialog(Form):
         self.convergence = QCheckBox("Convergence and average gain tests")
         self.convergence.setChecked(True)
         self.form.addRow("", self.convergence)
+        self.tolerance = spin(gain_tolerance, 0.01, 100.0, 0.05)
+        self.tolerance.setToolTip("The model is refused when the average gain test departs from 1 by more than this. "
+                                  "NEC-2 guidance is 0.2; with many buildings and objects it may need to be larger, "
+                                  "and the gains are then less certain. 100 never refuses.")
+        self.form.addRow("Average gain tolerance (±)", self.tolerance)
 
     def band_limits(self) -> dict[int, tuple[float, float]]:
         return {band: (a.value(), b.value()) for band, (_, a, b) in self.bands.items()}

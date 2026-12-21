@@ -30,7 +30,7 @@ from bowsim.schema.models import Antenna, Coax, Project
 FAMILIES = {"dipole": "Dipole", "dipole_inv_v": "Inverted V", "fan_dipole": "Fan dipole", "efhw": "End-fed half wave",
             "ocf_windom": "Off-centre fed (Windom)", "random_wire": "Random wire with unun",
             "delta_loop": "Delta loop", "horizontal_loop": "Horizontal loop",
-            "vertical_radials": "Vertical with radials", "directional": "2-3 element beam",
+            "vertical_radials": "Vertical with radials", "directional": "Yagi (2-3 elements, one set per band)",
             "dipole_v": "V dipole", "sloper": "Sloper", "g5rv": "G5RV", "ground_plane": "Ground plane",
             "trap_dipole": "Trap dipole", "loaded_dipole": "Coil-loaded dipole", "hat_dipole": "Dipole with coils and hats",
             "cap_dipole": "Dipole with series capacitors", "loaded_efhw": "Coil-loaded end-fed",
@@ -40,7 +40,7 @@ FAMILIES = {"dipole": "Dipole", "dipole_inv_v": "Inverted V", "fan_dipole": "Fan
             "t2fd": "T2FD (terminated folded dipole)", "end_fed_counterpoise": "End-fed with counterpoise (W3EDP)", "trap_vertical": "Trap vertical",
             "cage_dipole": "Cage dipole", "bobtail": "Bobtail curtain", "inverted_l": "Inverted L",
             "t_vertical": "T vertical", "ef_vertical": "End-fed vertical with unun", "fan_vertical": "Fan vertical",
-            "multiband_yagi": "Multi-band fan Yagi", "x_beam": "X-Beam", "stub_vertical": "Stub vertical", "cobra": "Cobra (ribbon doublet)",
+            "multiband_yagi": "Yagi (one set of elements per band)", "x_beam": "X-Beam", "stub_vertical": "Stub vertical", "cobra": "Cobra (ribbon doublet)",
             "butterfly": "Broadband butterfly (terminated)",
             "linear_vertical": "Linear-loaded vertical", "terminated_vertical": "Terminated (broadband) vertical",
             "loaded_vertical": "Coil-loaded vertical"}
@@ -100,9 +100,22 @@ class Outcome:
     rejected: dict[str, str]  # family -> why there is no result
 
 
+def selected(project: Project) -> list[str]:
+    """The antenna types the user chose, as listed in the window (one Yagi, whatever the number of bands)."""
+    cfg = project.advisor_config
+    out: list[str] = []
+    for f in cfg.family_priorities or FAMILIES:
+        f = "directional" if f == "multiband_yagi" else f  # files saved before the two were joined
+        if f in FAMILIES and f not in LOADED and f not in out:
+            out.append(f)
+    return out
+
+
 def families(project: Project) -> list[str]:
     cfg = project.advisor_config
-    plain = [f for f in (cfg.family_priorities or FAMILIES) if f in FAMILIES and f not in LOADED]
+    # a Yagi is multi-band as far as the bands chosen ask for it: one driven element and reflector per band
+    multiband = len(cfg.target_bands_m) >= 2
+    plain = ["multiband_yagi" if f == "directional" and multiband else f for f in selected(project)]
     if not cfg.components:
         return plain
     # every chosen antenna also with each kind of component, so that a V dipole stays a V dipole
@@ -466,7 +479,10 @@ def feasible_start(project: Project, family: str, count: int, rng: np.random.Gen
         x = limits[:, 0] + rng.random(len(limits)) * (limits[:, 1] - limits[:, 0])
         if attempt % 3:  # random lengths almost never fit with several traps: most draws start near the guess
             x = near_guess(project, family, x, rng, 0.1 + 0.4 * attempt / tries)
-        error = violation(project, decode(project, family, x)[2], project.advisor_config.min_wire_height_m)
+        try:
+            error = violation(project, decode(project, family, x)[2], project.advisor_config.min_wire_height_m)
+        except ValueError:  # a geometry that cannot be built (e.g. arms too short): not a fit
+            continue
         if error == 0:
             found.append(x)
             if len(found) == count:
@@ -545,7 +561,10 @@ def assess(project: Project, preset: str, executable: str, mapper=map) -> list[B
 
 def _probe(x: np.ndarray, project: Project, family: str, executable: str) -> tuple[float, int]:
     """Cost of a design, and how many target bands it can use (0 when it does not fit or cannot be run)."""
-    position, values, antenna = decode(project, family, x)
+    try:
+        position, values, antenna = decode(project, family, x)
+    except ValueError:  # a geometry that cannot be built
+        return 2 * INFEASIBLE, 0
     error = violation(project, antenna, project.advisor_config.min_wire_height_m)
     if error > 0:
         return INFEASIBLE + error, 0
@@ -697,16 +716,25 @@ def _finalists(result, count: int = 5) -> list:
 
 
 def _verify(project: Project, family: str, x, executable: str, mapper) -> Candidate | str:
-    position, values, antenna = decode(project, family, x)
-    coax = route(project, values, position)
-    trial = with_antenna(project, antenna, coax)
     try:
+        position, values, antenna = decode(project, family, x)
+        coax = route(project, values, position)
+        trial = with_antenna(project, antenna, coax)
         bands = assess(trial, CHECK_PRESET, executable, mapper)
-        gain = average_gain(trial, bands[0].f_mhz, make_engine(executable), CHECK_PRESET)
+        engine, f = make_engine(executable), bands[0].f_mhz
+        gain = average_gain(trial, f, engine, CHECK_PRESET, objects=False)
+        with_objects = average_gain(trial, f, engine, CHECK_PRESET) if trial.environment.buildings \
+            or trial.environment.obstacles or trial.environment.features else gain
     except (ValueError, EngineError) as error:
         return f"the best design fails the detailed check: {str(error).splitlines()[-1].strip()}"
-    if not 0.8 <= gain <= 1.2:
-        return f"the best design fails the average gain test ({gain:.2f})"
-    warnings = [] if 0.95 <= gain <= 1.05 else [f"average gain test {gain:.2f}: gains are uncertain"]
+    # the model of the antenna and cable alone must be sound; the station around it is only reported
+    tolerance = project.project_meta.gain_tolerance
+    if abs(gain - 1) > tolerance:
+        return f"the best design fails the average gain test ({gain:.2f}, tolerance {tolerance:g})"
+    warnings = [] if abs(gain - 1) <= 0.05 else [f"average gain test {gain:.2f}: gains are uncertain"]
+    if abs(with_objects - 1) > tolerance:
+        warnings.append(f"with the buildings and objects of the station the average gain test gives "
+                        f"{with_objects:.2f} (1.00 expected): the surroundings make the NEC model unreliable, "
+                        "so gains and impedances are uncertain")
     return Candidate(family, values, tuple(float(v) for v in position), antenna, coax, total(trial, bands), bands,
                      warnings)

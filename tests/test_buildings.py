@@ -169,15 +169,17 @@ def test_menu_and_locked_station(window):
     assert window._station_data_locked()
 
 
-@pytest.mark.parametrize("answer", [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
-def test_antenna_workspace_offers_the_edited_station(window, monkeypatch, answer):
+def test_antenna_workspace_uses_the_edited_station_without_asking(window, monkeypatch):
     window.doc.edit(lambda p: p.environment.buildings.append(house("mine")))
     window.save_station()
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answer)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("no question expected")
+
+    monkeypatch.setattr(QMessageBox, "question", refuse)
     window.open_antenna_workspace()
-    shown = [b.id for b in window.doc.project.environment.buildings]
-    assert ("mine" in shown) == (answer == QMessageBox.StandardButton.Yes)
-    assert bool(window.doc.project.project_meta.station_id) == (answer == QMessageBox.StandardButton.Yes)
+    assert "mine" in [b.id for b in window.doc.project.environment.buildings]
+    assert window.doc.project.project_meta.station_id
 
 
 def test_cable_leaving_the_house_is_not_a_collision(project):

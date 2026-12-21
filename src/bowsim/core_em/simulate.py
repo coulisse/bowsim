@@ -256,13 +256,26 @@ def simulate_frequency(project: Project, f_mhz: float, preset: str, engine: NecE
     reference = evaluate(project, f_mhz, engine, preset, False, design_f_mhz)
     result = FrequencyResult(f_mhz, full, reference, difference(full.pattern, reference.pattern))
     if convergence:
-        gain = average_gain(project, f_mhz, engine, preset, design_f_mhz)
+        # the antenna and its cable alone must give a sound model; the station around it (hundreds of wires of
+        # buildings, gutters, fences) can make NEC-2 unreliable, which is reported on the result, not refused
+        has_objects = bool(project.environment.buildings or project.environment.obstacles
+                           or project.environment.features)
+        gain = average_gain(project, f_mhz, engine, preset, design_f_mhz, objects=False)
+        around = average_gain(project, f_mhz, engine, preset, design_f_mhz) if has_objects else gain
         result.convergence["average_gain"] = gain
-        if not 0.8 <= gain <= 1.2:
-            raise ValidationError(f"non-physical model: average gain test gives {gain:.2f} (1.00 expected)"
+        result.convergence["average_gain_with_station"] = around
+        tolerance = project.project_meta.gain_tolerance
+        if abs(gain - 1) > tolerance:
+            raise ValidationError(f"non-physical model: average gain test of the antenna and cable gives {gain:.2f} "
+                                  f"(1.00 expected, tolerance {tolerance:g}; it can be changed in the Simulate window)"
                                   + _junction_hint(project, f_mhz, preset, design_f_mhz))
-        if not 0.95 <= gain <= 1.05:
+        if abs(gain - 1) > 0.05:
             full.warnings.append(f"average gain test gives {gain:.2f} (1.00 expected): gains are uncertain")
+        if abs(around - 1) > tolerance:
+            full.warnings.append(
+                f"with the buildings, fences and other objects of the station the average gain test gives "
+                f"{around:.2f} (1.00 expected): NEC-2 does not solve this model reliably, so impedance, SWR and "
+                "gain here are uncertain" + _loop_hint(project, f_mhz))
         flat = project.model_copy(deep=True)
         flat.environment.dem_geotiff_path = None  # only impedances are compared
         fine = evaluate(flat, f_mhz, engine, preset, True, design_f_mhz, refine=2.0)
@@ -276,6 +289,24 @@ def simulate_frequency(project: Project, f_mhz: float, preset: str, engine: NecE
     return result
 
 
+def _loop_hint(project: Project, f_mhz: float) -> str:
+    """A closed metal fence of about one wavelength all round is a resonant loop, which NEC-2 handles poorly."""
+    wavelength_m = 299.792458 / f_mhz
+    names = []
+    for item in project.environment.features:
+        if item.type != "fence" or item.material != "metal" or item.points_xy[0] != item.points_xy[-1]:
+            continue
+        points = np.array(item.points_xy, float)
+        perimeter = float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum())
+        if 0.7 <= perimeter / wavelength_m <= 1.3:
+            names.append(f"{item.id} ({perimeter:.0f} m)")
+    if not names:
+        return ""
+    return ("\nClosed metal fence of about one wavelength all round: " + ", ".join(names) + ". A loop of that size "
+            f"is close to resonance at {f_mhz:g} MHz and NEC-2 cannot solve it reliably together with the buildings (the "
+            "average gain test is the symptom). Open the fence at the gate or set it to wood to compare.")
+
+
 def _junction_hint(project: Project, f_mhz: float, preset: str, design_f_mhz: float | None) -> str:
     """Wires meeting at a small angle (a cable hanging under sloping radials, for example) degrade NEC-2."""
     tight = tightest_junction(mesh(project, f_mhz, preset, True, design_f_mhz=design_f_mhz))
@@ -287,13 +318,14 @@ def _junction_hint(project: Project, f_mhz: float, preset: str, design_f_mhz: fl
 
 
 def average_gain(project: Project, f_mhz: float, engine: NecEngine, preset: str,
-                 design_f_mhz: float | None = None) -> float:
+                 design_f_mhz: float | None = None, objects: bool = True) -> float:
     """NEC average gain test (FR-08.6): lossless structure over perfect ground must radiate its input.
 
-    Returns the radiated-to-input power ratio, ideally 1. Guidance: NEC-2 User's Guide and
+    Returns the radiated-to-input power ratio, ideally 1. ``objects=False`` tests the antenna and its cable alone
+    (the reference scenario): the lossy walls and grids of buildings make the full model depart from 1. Guidance: NEC-2 User's Guide and
     L. B. Cebik, "The average gain test".
     """
-    model = replace(mesh(project, f_mhz, preset, True, design_f_mhz=design_f_mhz), loads=[])
+    model = replace(mesh(project, f_mhz, preset, objects, design_f_mhz=design_f_mhz), loads=[])
     step = PRESETS[preset].pattern_step_deg
     return sky_fraction(engine.run(write_deck(model, f_mhz, "perfect", PatternGrid(step))).pattern, step)
 

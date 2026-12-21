@@ -39,9 +39,9 @@ from bowsim.advisor.search import (
     LOADED,
     Outcome,
     StationError,
-    families,
     rank,
     search,
+    selected,
     usable_bands,
     with_antenna,
 )
@@ -148,6 +148,14 @@ class AdvisorDialog(QDialog):
         self.components.setToolTip("Adds designs with components to the search. Longer search; lengths, inductances "
                                    "and capacitances are optimised and may be any value.")
         form.addRow(self.components)
+        self.tolerance = QDoubleSpinBox()
+        self.tolerance.setRange(0.01, 100)
+        self.tolerance.setDecimals(2)
+        self.tolerance.setSingleStep(0.05)
+        self.tolerance.setValue(self.doc.project.project_meta.gain_tolerance)
+        self.tolerance.setToolTip("A design is refused when the average gain test of the antenna and cable alone "
+                                  "departs from 1 by more than this (NEC-2 guidance: 0.2). 100 never refuses.")
+        form.addRow("Average gain tolerance (±)", self.tolerance)
         self.q: dict[str, QDoubleSpinBox] = {}
         for key, text in (("coil_q", "Coil Q"), ("trap_q", "Trap Q"), ("capacitor_q", "Capacitor Q")):
             box = self.q[key] = QDoubleSpinBox()
@@ -160,10 +168,10 @@ class AdvisorDialog(QDialog):
 
         kinds = QGroupBox("Antenna types")
         column = QVBoxLayout(kinds)
-        chosen = families(self.doc.project)
+        chosen = selected(self.doc.project)
         self.families: dict[str, QCheckBox] = {}
         for key, name in FAMILIES.items():
-            if key in LOADED:  # these follow the option above, whatever the type
+            if key in LOADED or key == "multiband_yagi":  # these follow the option above or the bands chosen
                 continue
             box = self.families[key] = QCheckBox(name)
             box.setChecked(key in chosen)
@@ -188,7 +196,13 @@ class AdvisorDialog(QDialog):
         right.addLayout(top)
         self.status = QLabel("Supports are placed in the antenna areas and on the anchor points of the station.")
         self.status.setWordWrap(True)
-        right.addWidget(self.status)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignTop)
+        note = QScrollArea()  # a long list of rejected designs scrolls instead of stretching the window
+        note.setWidget(self.status)
+        note.setWidgetResizable(True)
+        note.setFrameShape(QFrame.Shape.NoFrame)
+        note.setMaximumHeight(90)
+        right.addWidget(note)
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Antenna", "Usable bands", "Score", "SWR per band"])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -249,7 +263,13 @@ class AdvisorDialog(QDialog):
                   "dx_azimuths_deg": azimuths, "max_swr": self.max_swr.value(),
                   "min_wire_height_m": self.min_height.value(), "effort": self.effort.currentData(),
                   "components": self.components.isChecked(), **{k: box.value() for k, box in self.q.items()}}
-        return self.doc.edit(lambda p: setattr(p, "advisor_config", p.advisor_config.model_copy(update=values)))
+        tolerance = self.tolerance.value()
+
+        def apply(p) -> None:
+            p.advisor_config = p.advisor_config.model_copy(update=values)
+            p.project_meta.gain_tolerance = tolerance
+
+        return self.doc.edit(apply)
 
     def start(self, workers: int | None = None) -> None:
         if self.thread and self.thread.isRunning() or not self.request():

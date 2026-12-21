@@ -530,3 +530,98 @@ def test_the_tuning_box_of_a_negative_value_stays_inside_the_limits(monkeypatch)
     tuned = search.tune_coverage(project, family, start, "unused", evaluations=40)
     limits = np.array(search.bounds(project, family))
     assert np.all(tuned >= limits[:, 0]) and np.all(tuned <= limits[:, 1])
+
+
+def test_verify_reports_a_design_that_cannot_be_built(monkeypatch):
+    """A geometry that fails to build must reject that family, not abort the whole search."""
+    def broken(*_args):
+        raise ValueError("the arms are too short to reach the corners of the butterfly")
+
+    monkeypatch.setattr(search, "decode", broken)
+    project = site()
+    result = search._verify(project, "dipole", np.zeros(1), "pynec", map)
+    assert isinstance(result, str) and "too short" in result
+
+
+def test_unbuildable_geometry_does_not_abort_the_search(monkeypatch):
+    """feasible_start and _probe skip a design that cannot be built (the butterfly with short arms)."""
+    def broken(*_args):
+        raise ValueError("the arms are too short to reach the corners of the butterfly")
+
+    monkeypatch.setattr(search, "decode", broken)
+    project = site()
+    assert search.feasible_start(project, "dipole", 4, np.random.default_rng(1), tries=20) is None
+    cost, usable = search._probe(np.zeros(1), project, "dipole", "pynec")
+    assert cost >= search.INFEASIBLE and usable == 0
+
+
+def test_one_yagi_is_multiband_when_several_bands_are_chosen():
+    one = site(target_bands_m=[20], family_priorities=["directional"], components=False)
+    many = site(target_bands_m=[20, 15, 10], family_priorities=["directional"], components=False)
+    old = site(target_bands_m=[20], family_priorities=["multiband_yagi"], components=False)
+    assert search.families(one) == ["directional"]
+    assert search.families(many) == ["multiband_yagi"]
+    assert search.selected(old) == ["directional"]  # files saved before the two were joined
+
+
+def test_surroundings_that_spoil_the_gain_test_only_warn(monkeypatch):
+    """The gate judges the antenna and cable alone; a crowded station is reported, not a reason to reject."""
+    from bowsim.schema.models import Obstacle
+
+    project = site()
+    project.environment.obstacles.append(
+        Obstacle(id="pole_1", type="pole", base_xyz=(-8, -12, 0), height_m=10, diameter_mm=100))
+    monkeypatch.setattr(search, "average_gain", lambda *a, objects=True, **k: 0.97 if not objects else 0.0)
+    monkeypatch.setattr(search, "assess", lambda *a, **k: [type("B", (), {"f_mhz": 14.2})()])
+    monkeypatch.setattr(search, "total", lambda *a, **k: 1.0)
+    start = search.feasible_start(project, "dipole", 3, np.random.default_rng(1), tries=500)
+    result = search._verify(project, "dipole", start[0], "pynec", map)
+    assert not isinstance(result, str), result
+    assert any("buildings and objects" in w for w in result.warnings)
+
+
+def test_gain_tolerance_is_a_project_setting(monkeypatch):
+    project = site()
+    assert project.project_meta.gain_tolerance == 0.2
+    project.project_meta.gain_tolerance = 0.5
+    monkeypatch.setattr(search, "average_gain", lambda *a, **k: 1.4)
+    monkeypatch.setattr(search, "assess", lambda *a, **k: [type("B", (), {"f_mhz": 14.2})()])
+    monkeypatch.setattr(search, "total", lambda *a, **k: 1.0)
+    start = search.feasible_start(project, "dipole", 3, np.random.default_rng(1), tries=500)
+    assert not isinstance(search._verify(project, "dipole", start[0], "pynec", map), str)
+    project.project_meta.gain_tolerance = 0.2
+    assert "tolerance 0.2" in search._verify(project, "dipole", start[0], "pynec", map)
+
+
+def test_closed_fence_of_one_wavelength_is_named_in_the_gain_error():
+    from bowsim.core_em.simulate import _loop_hint
+    from bowsim.schema.models import Feature
+
+    project = site()
+    ring = [(0, 0), (22, 0), (22, 22), (0, 22), (0, 0)]  # 88 m round: one wavelength at 3.4 MHz
+    project.environment.features.append(Feature(id="fence_1", type="fence", points_xy=ring, height_m=1.8))
+    assert "fence_1 (88 m)" in _loop_hint(project, 3.4)
+    assert _loop_hint(project, 14.2) == ""
+
+
+@pytest.mark.nec
+def test_a_station_that_nec_cannot_solve_is_reported_not_refused(monkeypatch):
+    """The antenna and cable alone decide; a crowded station only puts a warning on the result."""
+    from bowsim.core_em import simulate as simulation
+    from bowsim.core_em.engine import make_engine
+    from bowsim.schema.models import Obstacle
+
+    engine = make_engine()
+    project = site()
+    project.environment.obstacles.append(
+        Obstacle(id="pole_1", type="pole", base_xyz=(-8, -12, 0), height_m=10, diameter_mm=100))
+    start = search.feasible_start(project, "dipole", 3, np.random.default_rng(1), tries=500)
+    position, values, antenna = search.decode(project, "dipole", start[0])
+    project = search.with_antenna(project, antenna, search.route(project, values, position))
+    monkeypatch.setattr(simulation, "average_gain", lambda *a, objects=True, **k: 0.99 if not objects else 9.0)
+    result = simulation.simulate_frequency(project, 14.2, "draft", engine, 14.2, True)
+    assert any("buildings, fences and other objects" in w for w in result.full.warnings)
+    assert result.convergence["average_gain_with_station"] == 9.0
+    monkeypatch.setattr(simulation, "average_gain", lambda *a, objects=True, **k: 3.0 if not objects else 1.0)
+    with pytest.raises(simulation.ValidationError, match="antenna and cable"):
+        simulation.simulate_frequency(project, 14.2, "draft", engine, 14.2, True)

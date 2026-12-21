@@ -183,14 +183,9 @@ class Workspaces:
         station = self.library().get(station_id)
         if station is None or self.doc.project.project_meta.station_id == station_id:
             return
-        buttons = QMessageBox.StandardButton
-        answer = QMessageBox.question(
-            self, "Station", f"This antenna file has its own house and surroundings, not those of station "
-            f"'{station.name}'.\n\nUse station '{station.name}' for this antenna? Its house and surroundings "
-            "replace the ones in the file.", buttons.Yes | buttons.No, buttons.Yes)
-        if answer == buttons.Yes:
-            self.doc.adopt_station(station.apply(self.doc.project))
-            self.fit()
+        self.doc.adopt_station(station.apply(self.doc.project))
+        self.doc.message.emit(f"Using station '{station.name}' for this antenna")
+        self.fit()
 
     def station_from_project(self) -> None:
         if self.station is not None:

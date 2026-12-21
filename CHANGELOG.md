@@ -11,6 +11,26 @@
 - A new project starts without an antenna (insert a template or draw one); the Find antennas window fits small
   screens, with its settings scrolling.
 
+- Find antennas: the Yagi is one entry; with one band it is the 2-3 element beam, with several bands chosen it
+  has a driven element and a reflector per band (files that name the old "multi-band fan Yagi" still work).
+- Find antennas: the status line scrolls instead of stretching the window when many designs are rejected.
+- Going back to the antenna from a station uses that station without asking.
+- Find antennas: the average gain test that accepts a design is run on the antenna and its cable alone; with the
+  buildings and objects of a crowded station it gave 0.0 to 3 on plain dipoles (NEC-2 loses accuracy with hundreds of
+  wires at 160 m), so there it is only a warning on the design.
+
+### Added (settings)
+- Average gain tolerance (default ±0.2) in the Simulate and Find antennas windows, saved with the project: the model is
+  refused when the average gain test departs from 1 by more than that; a large value only warns.
+
+### Fixed
+- Simulate: the average gain test that refuses a model is run on the antenna and its cable alone; with the buildings,
+  gutters and fences of the station it only puts a warning on the result (it gave 9 to 29 on an 80 m Windom beside a
+  98 m closed fence, a loop near resonance that NEC-2 does not solve reliably). The warning names such a fence, and
+  the result carries both values (`average_gain`, `average_gain_with_station`).
+- Find antennas: a geometry that cannot be built (the butterfly with arms that are too short) no longer stops the
+  whole search; that design is skipped.
+
 ### Added
 - New wire families in the editor and the Advisor: multi-band fan dipole (3 to 6 elements), doublet on ladder line,
   folded dipole, T2FD and end-fed wire with counterpoise (W3EDP); the trap dipole starts as a W3DZZ.

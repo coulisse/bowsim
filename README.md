@@ -73,7 +73,7 @@ Implemented (M1, subject to the status above):
     tapped coil and capacitor at the foot are replaced by a series capacitor and a transformer, an approximation that
     gives SWR 1.2 at 14.2 MHz in NEC-2), `inverted_l`, `t_vertical`, `ef_vertical` (wire or rod with a 49:1 unun and short
     radials), `fan_vertical` (one quarter-wave wire per band), `multiband_yagi` (fan of driven dipoles with a reflector
-    per band on one boom), `x_beam` (two bent elements) and `stub_vertical` (two parallel wires joined at the top, an
+    per band on one boom; in the Advisor it is the Yagi when several bands are chosen), `x_beam` (two bent elements) and `stub_vertical` (two parallel wires joined at the top, an
     optional capacitor for the second band), `linear_vertical` (a shorted two-wire stub as a loading coil),
     `terminated_vertical` (folded vertical closed through a resistor, 3.4:1 unun), `cobra` (doublet with ribbon legs, modelled
     as one wire of the equivalent diameter of three wires) and `butterfly` (the broadband terminated bow-tie; with the page's
