@@ -180,10 +180,11 @@ position is under `Station > Position on the map…`. `Simulate > NEC-2 solver�
 
 - **One large working area.** The bar above it chooses the view: `Plan / map`, `3D`, `Front`, `Side`, and, once
   there are results, `Pattern`, `Terrain`, `SWR`, `R/X`, `Losses`, `Currents`, `Summary`, `Assumptions` and
-  `Checks` (Ctrl+1 to Ctrl+9 also work). `Two views` (Ctrl+\) shows a second view next to the first, for
+  `Checks` (Ctrl+1 to Ctrl+9 also work). On the result charts the wheel zooms around the pointer and a right drag
+  moves the drawing (`Fit` restores it). `Two views` (Ctrl+\) shows a second view next to the first, for
   example the plan and the pattern; a view that is already shown in the other pane swaps places.
 - **3D view**: the left button turns the view, the right one moves it, the wheel zooms (`Left button turns` swaps
-  the two); the horizon stays level. The `◀ ▶ ▲ ▼` buttons (or the arrow keys) turn and tilt in steps, `+` and `-`
+  the two); the view turns about the station and the horizon stays level. The `◀ ▶ ▲ ▼` buttons (or the arrow keys) turn and tilt in steps, `+` and `-`
   zoom, `Fit` shows everything. Roofs are drawn for gable and shed types on any footprint (the simulation models only metal gable roofs
   on four-corner footprints). A selected object takes the colour of its tool button.
 - **Tools** on the left, in titled groups; `Downpipe` snaps to the nearest wall. Only the tools of the current workspace are shown.
@@ -396,7 +397,8 @@ checks, and do not guarantee regulatory compliance.
 
 ## Appearance, maps and help
 
-Settings > Theme switches between light, dark and the system look (charts and views included). Settings > Map tile
+Settings > Theme chooses light, dark or the system look (charts and views included); it is applied at the next
+start, because restyling open windows may have taken down GNOME Shell. Settings > Map tile
 URL changes the tile server (default: the OpenStreetMap standard server; follow the policy of the server you use).
 The World map result view shows the antenna gain towards each place at one take-off angle: it shows where the antenna
 points, not where signals arrive. File > Open recent lists the last ten files. Help > About names the author,

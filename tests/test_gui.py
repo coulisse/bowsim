@@ -468,34 +468,115 @@ def test_log_axis_ticks_are_plain_numbers():
     assert not any("10^" in t or "×" in t or "\\times" in t for t in labels)
 
 
-def test_dark_theme_reaches_charts_plan_and_3d(window, qtbot):
-    import matplotlib
+def test_theme_choice_is_stored_and_never_restyles_open_windows(window):
+    from PySide6.QtWidgets import QApplication
 
     from bowsim.gui import theme
+    before = (theme.mode(), QApplication.instance().palette())
+    window.set_theme("dark")
+    assert window.settings.value("theme") == "dark"
+    assert (theme.mode(), QApplication.instance().palette()) == before
+    window.settings.setValue("theme", "system")
+
+
+def test_stored_dark_theme_reaches_charts_plan_and_3d_at_start(qtbot):
+    import matplotlib
+    from PySide6.QtCore import QSettings
+
+    from bowsim.gui import theme
+    from bowsim.gui.main import MainWindow
+
+    settings = QSettings("BowSim", "BowSim")
+    settings.setValue("theme", "dark")
     try:
-        window.set_theme("dark")
-        qtbot.wait(50)
+        window = MainWindow()
+        qtbot.addWidget(window)
         assert theme.dark()
         assert matplotlib.rcParams["figure.facecolor"] == theme.DARK.chart_background
         assert window.charts["swr"].figure.get_facecolor()[:3] != (1.0, 1.0, 1.0)
-        assert window.settings.value("theme") == "dark"
-        window.set_theme("light")
-        qtbot.wait(50)
-        assert not theme.dark()
-        assert matplotlib.rcParams["figure.facecolor"] == matplotlib.rcParamsDefault["figure.facecolor"]
     finally:
-        window.set_theme("light")
+        settings.setValue("theme", "system")
+        theme.apply("light")
 
 
-def test_chart_zoom_buttons_and_ctrl_wheel(window):
+def test_chart_zoom_buttons(window):
     chart = window.charts["swr"]
     chart.zoom_by(1.25)
-    assert chart.zoom == 1.25 and chart.canvas.width() > chart.scroller.viewport().width()
+    assert chart.zoom == 1.25 and chart.canvas.width() > chart.frame.width()
     chart.zoom_by(None)
-    assert chart.zoom == 1.0 and chart.scroller.widgetResizable()
+    assert chart.zoom == 1.0 and chart.canvas.geometry() == chart.frame.rect()
     for _ in range(30):
         chart.zoom_by(1.25)
-    assert chart.zoom == chart.ZOOM_RANGE[1]
+    assert chart.zoom == chart.frame.ZOOM_RANGE[1]
+
+
+def test_wheel_zooms_every_chart_around_the_pointer_and_right_drag_moves_it(window, qtbot):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent, QWheelEvent
+    from PySide6.QtWidgets import QApplication
+
+    def mouse(canvas, kind, at, button, buttons):
+        QApplication.sendEvent(canvas, QMouseEvent(kind, QPointF(at), QPointF(canvas.mapToGlobal(at)), button,
+                                                   buttons, Qt.KeyboardModifier.NoModifier))
+
+    window.show()
+    for chart in [window.patterns, *window.charts.values()]:
+        window.area.show_view(next(n for n in window.area.names() if window.area.widget(n) is chart))
+        qtbot.wait(20)
+        chart.zoom_by(None)
+        anchor = QPoint(100, 80)
+        wheel = QWheelEvent(QPointF(anchor), QPointF(chart.canvas.mapToGlobal(anchor)), QPoint(), QPoint(0, 120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase,
+                            False)
+        QApplication.sendEvent(chart.canvas, wheel)
+        assert chart.zoom > 1
+        # the point of the drawing under the pointer stays there
+        moved = chart.canvas.pos() + anchor * chart.zoom
+        assert abs(moved.x() - anchor.x()) <= 2 and abs(moved.y() - anchor.y()) <= 2
+
+        start = chart.canvas.pos()
+        grab = QPoint(200, 200)
+        right, none = Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
+        target = chart.canvas.mapToGlobal(grab) + QPoint(30, 40)
+        mouse(chart.canvas, QMouseEvent.Type.MouseButtonPress, grab, right, right)
+        mouse(chart.canvas, QMouseEvent.Type.MouseMove, chart.canvas.mapFromGlobal(target), none, right)
+        mouse(chart.canvas, QMouseEvent.Type.MouseButtonRelease, grab, right, none)
+        assert chart.canvas.pos() == start + QPoint(30, 40)
+        chart.zoom_by(None)
+        assert chart.canvas.pos() == QPoint(0, 0)
+
+
+def test_3d_view_turns_about_the_station(window):
+    import numpy as np
+
+    from bowsim.gui.view3d import STATION
+
+    def seen(camera):  # the station in camera coordinates: unchanged means it did not move on screen
+        forward = np.subtract(camera.focal_point, camera.position)
+        forward /= np.linalg.norm(forward)
+        right = np.cross(forward, camera.up)
+        right /= np.linalg.norm(right)
+        offset = STATION - np.array(camera.position)
+        return np.array([offset @ right, offset @ np.cross(right, forward), offset @ forward])
+
+    view = window.view3d
+    view.set_view("iso")
+    camera = view.plotter.camera
+    view.look_at(40.0, -25.0)  # pan away from the station
+    before = seen(camera)
+    view.turn_by(30, 10)
+    assert np.allclose(seen(camera), before, atol=1e-6)
+
+    view._remember_camera()  # a mouse drag: the trackball turns about the focal point
+    camera.Azimuth(20)
+    view._interacting()
+    assert np.allclose(seen(camera), before, atol=1e-6)
+
+    view._remember_camera()  # a pan must be left alone
+    shifted = (np.add(camera.position, (5, 0, 0)), np.add(camera.focal_point, (5, 0, 0)))
+    camera.position, camera.focal_point = map(tuple, shifted)
+    view._interacting()
+    assert np.allclose(camera.position, shifted[0]) and np.allclose(camera.focal_point, shifted[1])
 
 
 def test_recent_files_title_and_tile_url(window, tmp_path):

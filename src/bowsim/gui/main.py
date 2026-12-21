@@ -378,7 +378,7 @@ class MainWindow(Workspaces, QMainWindow):
             action.triggered.connect(lambda _=False, k=key: self.set_length_unit(k))
             group.addAction(action)
             lengths.addAction(action)
-        looks = settings.addMenu("Theme")
+        looks = settings.addMenu("Theme (applied at next start)")
         look_group = QActionGroup(self)
         for key, name in theme.MODES.items():
             action = QAction(name, self, checkable=True, checked=theme.mode() == key)
@@ -444,15 +444,9 @@ class MainWindow(Workspaces, QMainWindow):
         return self.tiles
 
     def set_theme(self, mode: str) -> None:
+        """Only stored: restyling open windows (native 3D view included) has taken down GNOME Shell."""
         self.settings.setValue("theme", mode)
-        theme.apply(mode)
-        for chart in self.charts.values():
-            chart.apply_theme()
-        self.patterns.apply_theme()
-        self.view3d.apply_theme()
-        for canvas in self.views.values():
-            canvas.update()
-        self.show_results()
+        self.statusBar().showMessage("The theme will be applied the next time BowSim starts.", 8000)
 
     def tile_url(self) -> str:
         url = str(self.settings.value("tile_url", tiles.URL))

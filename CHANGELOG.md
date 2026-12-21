@@ -3,11 +3,14 @@
 ## Unreleased
 
 ### Added (appearance, files, maps)
-- Settings > Theme: follow the system, light or dark. The charts, the plan view and the 3D view follow it.
+- Settings > Theme: follow the system, light or dark. The charts, the plan view and the 3D view follow it,
+  from the next start.
 - World map view (results): the gain of the antenna towards every place on Earth at one take-off angle, on a plain
   planisphere with Natural Earth coastlines (public domain, bundled). It shows where the antenna points, NOT where
   signals arrive: no ionosphere, path length or time is modelled (spherical-Earth great-circle bearing).
-- Charts: -, + and Fit buttons (and Ctrl + wheel) resize every chart inside a scrollable frame.
+- Charts: the wheel (and the -, + and Fit buttons) zooms every chart, a right drag moves it in any direction.
+- 3D view: the view turns about the station, not about the centre of the map.
+- World map: black coastlines on a light-to-mid blue gain scale, so that both can be read.
 - File > Open recent (last 10 files); the window title shows the file name; Help > About names the author and says
   the software was developed with AI, with a link to the GitHub page.
 - Settings > Map tile URL: the tile server template, with the OpenStreetMap standard server as the default.

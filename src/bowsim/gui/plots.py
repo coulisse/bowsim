@@ -9,12 +9,12 @@ from importlib import resources
 import matplotlib
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -32,6 +32,9 @@ from bowsim.core_em.export import PLAIN_NUMBERS
 from bowsim.terrain_gis import earthworks
 
 matplotlib.rcParams.update(PLAIN_NUMBERS)
+
+# Light to mid blue only: the black coastlines must stay readable over the strongest gain, in both themes.
+WORLD_CMAP = LinearSegmentedColormap.from_list("world_gain", matplotlib.colormaps["Blues"](np.linspace(0.0, 0.7, 256)))
 
 
 def plain_log_axis(axis) -> None:
@@ -139,6 +142,75 @@ def terrain_status(window, scenario) -> str:
     return "Terrain: NOT included. The draft preset uses flat ground; use balanced or high_accuracy."
 
 
+class ChartFrame(QWidget):
+    """Holds the chart canvas: the wheel resizes it around the pointer, a right drag moves it."""
+
+    ZOOM_RANGE = (0.5, 4.0)
+    MINIMUM_HEIGHT = 320
+
+    def __init__(self, canvas: QWidget) -> None:
+        super().__init__()
+        self.canvas = canvas
+        canvas.setParent(self)
+        canvas.installEventFilter(self)
+        self.setMinimumHeight(self.MINIMUM_HEIGHT)
+        self.zoom = 1.0
+        self._drag: QPoint | None = None
+
+    def sizeHint(self) -> QSize:
+        return QSize(640, 480)
+
+    def fit(self) -> None:
+        self.zoom = 1.0
+        self.canvas.setGeometry(self.rect())
+
+    def zoom_by(self, factor: float, anchor: QPoint | None = None) -> None:
+        """Scale the drawing keeping ``anchor`` (frame coordinates, default the centre) where it is."""
+        low, high = self.ZOOM_RANGE
+        zoom = min(max(self.zoom * factor, low), high)
+        anchor = self.rect().center() if anchor is None else anchor
+        old = self.canvas.geometry()
+        width, height = round(self.width() * zoom), round(self.height() * zoom)
+        x = anchor.x() - (anchor.x() - old.x()) * width / max(old.width(), 1)
+        y = anchor.y() - (anchor.y() - old.y()) * height / max(old.height(), 1)
+        self.zoom = zoom
+        self.canvas.resize(width, height)
+        self._move(round(x), round(y))
+
+    def _move(self, x: int, y: int) -> None:
+        keep = 60  # pixels of the drawing that stay in sight, so that it cannot be lost
+        self.canvas.move(min(max(x, keep - self.canvas.width()), self.width() - keep),
+                         min(max(y, keep - self.canvas.height()), self.height() - keep))
+
+    def resizeEvent(self, event) -> None:
+        if self.zoom == 1.0 and self.canvas.pos() == QPoint(0, 0):
+            self.canvas.resize(self.size())
+        super().resizeEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.Wheel:
+            steps = event.angleDelta().y() / 120
+            if steps:
+                self.zoom_by(1.15 ** steps, self.canvas.mapToParent(event.position().toPoint()))
+            return True
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick) \
+                and event.button() == Qt.MouseButton.RightButton:
+            self._drag = event.globalPosition().toPoint()
+            self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return True
+        if kind == QEvent.Type.MouseMove and self._drag is not None:
+            position = event.globalPosition().toPoint()
+            delta, self._drag = position - self._drag, position
+            self._move(self.canvas.x() + delta.x(), self.canvas.y() + delta.y())
+            return True
+        if kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.RightButton:
+            self._drag = None
+            self.canvas.unsetCursor()
+            return True
+        return super().eventFilter(watched, event)
+
+
 class Chart(QWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -147,14 +219,8 @@ class Chart(QWidget):
         self.layout_.addLayout(self.bar)
         self.figure = Figure(layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
-        self.canvas.setMinimumHeight(320)
-        self.zoom = 1.0
-        self.scroller = QScrollArea()
-        self.scroller.setWidgetResizable(True)
-        self.scroller.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroller.setWidget(self.canvas)
-        self.canvas.installEventFilter(self)
-        self.layout_.addWidget(self.scroller, 1)
+        self.frame = ChartFrame(self.canvas)
+        self.layout_.addWidget(self.frame, 1)
         self.rows: list[list] = []  # data of the last drawing, for CSV export
         for text, tip, slot in (("Export PNG/SVG…", "Save the chart as an image", self.export_image),
                                 ("Export CSV…", "Save the plotted data", self.export_csv)):
@@ -163,39 +229,25 @@ class Chart(QWidget):
             button.clicked.connect(slot)
             self.bar.addWidget(button)
         self.bar.addStretch(1)
-        for text, tip, slot in (("−", "Smaller (Ctrl + wheel)", lambda: self.zoom_by(1 / 1.25)),
-                                ("+", "Larger (Ctrl + wheel)", lambda: self.zoom_by(1.25)),
+        for text, tip, slot in (("−", "Smaller (wheel)", lambda: self.zoom_by(1 / 1.25)),
+                                ("+", "Larger (wheel)", lambda: self.zoom_by(1.25)),
                                 ("Fit", "Fit the chart to the window", lambda: self.zoom_by(None))):
             button = QPushButton(text)
-            button.setToolTip(tip)
+            button.setToolTip(tip + " · Right drag: move")
             button.setMaximumWidth(40)
             button.clicked.connect(lambda _=False, f=slot: f())
             self.bar.addWidget(button)
 
-    ZOOM_RANGE = (0.5, 4.0)
+    @property
+    def zoom(self) -> float:
+        return self.frame.zoom
 
     def zoom_by(self, factor: float | None) -> None:
-        """Resize the drawing inside a scrollable frame; ``None`` fits it to the window again."""
-        low, high = self.ZOOM_RANGE
-        self.zoom = 1.0 if factor is None else min(max(self.zoom * factor, low), high)
-        if abs(self.zoom - 1.0) < 1e-9:
-            self.scroller.setWidgetResizable(True)
-            self.canvas.setMinimumSize(0, 320)
-            self.canvas.setMaximumSize(16777215, 16777215)
+        """Resize the drawing; ``None`` fits it to the window again."""
+        if factor is None:
+            self.frame.fit()
         else:
-            self.scroller.setWidgetResizable(False)
-            viewport = self.scroller.viewport().size()
-            self.canvas.setFixedSize(int(viewport.width() * self.zoom), int(max(viewport.height(), 320) * self.zoom))
-
-    def eventFilter(self, watched, event) -> bool:
-        if watched is self.canvas and event.type() == QEvent.Type.Wheel and (
-                event.modifiers() & Qt.KeyboardModifier.ControlModifier):
-            self.zoom_by(1.1 if event.angleDelta().y() > 0 else 1 / 1.1)
-            return True
-        return super().eventFilter(watched, event)
-
-    def apply_theme(self) -> None:
-        self.figure.set_facecolor(matplotlib.rcParams["figure.facecolor"])
+            self.frame.zoom_by(factor)
 
     def export_image(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export chart", "chart.png", "Images (*.png *.svg)")
@@ -436,9 +488,9 @@ class LineChart(Chart):
         current = self.window_.current_result()
         lons, lats, gain = world_gain.gain_map(current.full.pattern, origin.lat, origin.lon, elevation)
         top = float(np.nanmax(gain))
-        image = axis.pcolormesh(lons, lats, gain, cmap="viridis", vmin=top - 30, vmax=top, shading="auto")
+        image = axis.pcolormesh(lons, lats, gain, cmap=WORLD_CMAP, vmin=top - 30, vmax=top, shading="auto")
         for line in coastline():
-            axis.plot(line[:, 0], line[:, 1], color=matplotlib.rcParams["text.color"], linewidth=0.5, alpha=0.7)
+            axis.plot(line[:, 0], line[:, 1], color="black", linewidth=0.8)
         axis.plot([origin.lon], [origin.lat], "o", color="#d50000", markersize=6, label="station")
         axis.set_xlim(-180, 180)
         axis.set_ylim(-90, 90)

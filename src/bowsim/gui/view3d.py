@@ -197,6 +197,34 @@ def paled(colour: str, amount: float = 0.55) -> str:
     return "#" + "".join(f"{round(c + (255 - c) * amount):02x}" for c in rgb)
 
 
+STATION = np.zeros(3)  # the station point is the origin of the project frame
+
+
+def _heading_pitch(offset, up) -> tuple[float, float]:
+    """Heading and pitch (radians) of the camera seen from its focal point; straight down, ``up`` gives the heading."""
+    run = float(np.hypot(offset[0], offset[1]))
+    x, y = (offset[0], offset[1]) if run > 1e-6 * float(np.linalg.norm(offset)) else (-up[0], -up[1])
+    return float(np.arctan2(y, x)), float(np.arctan2(offset[2], run))
+
+
+def orbit(position, focal, up, pivot, heading: float, pitch: float) -> tuple[np.ndarray, np.ndarray]:
+    """Camera position and focal point turned rigidly about ``pivot``, keeping the pitch between 0 and 89.5 degrees.
+
+    ``pivot`` stays at the same place on the screen. Angles are in radians.
+    """
+    position, focal = np.asarray(position, float), np.asarray(focal, float)
+    start_heading, start_pitch = _heading_pitch(position - focal, up)
+    pitch = float(np.clip(start_pitch + pitch, 0.0, np.radians(89.5))) - start_pitch
+    c, s = np.cos(heading), np.sin(heading)
+    turn = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    end = start_heading + heading
+    axis = np.array([np.sin(end), -np.cos(end), 0.0])  # horizontal, to the right of the view
+    cross = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
+    tilt = np.eye(3) + np.sin(pitch) * cross + (1 - np.cos(pitch)) * cross @ cross  # Rodrigues
+    matrix = tilt @ turn
+    return pivot + matrix @ (position - pivot), pivot + matrix @ (focal - pivot)
+
+
 def lobe_mesh(pattern: np.ndarray, column: int, centre, size: float, floor_db: float = 30.0,
               difference: bool = False) -> pv.StructuredGrid:
     """Lobe surface; radius proportional to dB above (max - floor), or |difference|."""
@@ -304,7 +332,9 @@ class View3D(QWidget):
         self._detail_timer.setInterval(150)
         self._detail_timer.timeout.connect(self.update_detail)
         self.plotter.iren.add_observer("EndInteractionEvent", lambda *_: self._detail_timer.start())
-        self.plotter.iren.add_observer("InteractionEvent", lambda *_: self.keep_level())
+        self._before: tuple | None = None
+        self.plotter.iren.add_observer("StartInteractionEvent", lambda *_: self._remember_camera())
+        self.plotter.iren.add_observer("InteractionEvent", lambda *_: self._interacting())
         for key, slot in (("Left", lambda: self.turn_by(-15, 0)), ("Right", lambda: self.turn_by(15, 0)),
                           ("Up", lambda: self.turn_by(0, 10)), ("Down", lambda: self.turn_by(0, -10)),
                           ("+", lambda: self.zoom_by(1.25)), ("-", lambda: self.zoom_by(0.8))):
@@ -324,8 +354,31 @@ class View3D(QWidget):
                                                    shift_right=left)
         turn, move = ("Left drag", "Right drag") if left == "rotate" else ("Right drag", "Left drag")
         self.hint.setText(f"{turn}: turn · {move} or Shift + {turn.lower()}: pan (move) · Wheel: zoom · "
-                          "Double click: edit a building, or centre here")
+                          "Turns about the station · Double click: edit a building, or centre here")
         self.plotter.setToolTip(self.hint.text())
+
+    def _remember_camera(self) -> None:
+        c = self.plotter.camera
+        self._before = tuple(np.array(v) for v in (c.position, c.focal_point, c.up))
+
+    def _interacting(self) -> None:
+        """The trackball turns about the focal point: turn about the station instead."""
+        camera = self.plotter.camera
+        if self._before is not None:
+            position, focal, up = self._before
+            new, old = np.subtract(camera.position, camera.focal_point), position - focal
+            turned = (np.allclose(camera.focal_point, focal)
+                      and np.isclose(np.linalg.norm(new), np.linalg.norm(old))
+                      and not np.allclose(new, old))
+            if turned:
+                heading, pitch = _heading_pitch(new, camera.up)
+                start_heading, start_pitch = _heading_pitch(old, up)
+                delta = (heading - start_heading + np.pi) % (2 * np.pi) - np.pi
+                camera.position, camera.focal_point = map(tuple, orbit(position, focal, up, STATION, delta,
+                                                                       pitch - start_pitch))
+        self.keep_level()
+        self.plotter.reset_camera_clipping_range()
+        self._remember_camera()
 
     def keep_level(self) -> None:
         """Keep the horizon level and the view above the ground: the trackball otherwise rolls and flips."""
@@ -344,8 +397,10 @@ class View3D(QWidget):
 
     def turn_by(self, azimuth_deg: float, elevation_deg: float) -> None:
         camera = self.plotter.camera
-        camera.Azimuth(-azimuth_deg)  # a positive angle turns the view to the right
-        camera.Elevation(elevation_deg)
+        # A positive azimuth turns the view to the right.
+        camera.position, camera.focal_point = map(tuple, orbit(
+            camera.position, camera.focal_point, camera.up, STATION, np.radians(-azimuth_deg),
+            np.radians(elevation_deg)))
         self.keep_level()
         self.plotter.render()
         self._detail_timer.start()
@@ -442,13 +497,14 @@ class View3D(QWidget):
         self.plotter.render()
 
     def frame(self) -> None:
-        """Fit the camera to the station and antenna, not to the (much larger) ground and map."""
+        """Fit the station and antenna, not the (much larger) ground and map, with the station in the middle."""
         points = [p for i in scene.items(self.doc.project) if scene.LAYER_OF[i.ref[0]] not in self.doc.hidden
                   for p in i.points]
         if not points:
             self.plotter.reset_camera()
             return
-        low, high = np.min(points, axis=0) - 2, np.max(points, axis=0) + 2
+        reach = np.abs(np.array(points) - STATION).max(axis=0) + 2
+        low, high = STATION - reach, STATION + reach
         self.plotter.reset_camera(bounds=(low[0], high[0], low[1], high[1], low[2], high[2]))
 
     def refresh(self) -> None:
