@@ -452,3 +452,17 @@ def test_length_unit_shows_feet_and_inches_and_keeps_metres_inside(window):
     assert units.fmt(0.0254 * 5) == "5 in" and abs(units.mm_to_display(25.4) - 1.0) < 1e-12
     window.set_length_unit("m")
     assert units.length_symbol() == "m"
+
+
+def test_log_axis_ticks_are_plain_numbers():
+    from matplotlib.figure import Figure
+
+    from bowsim.gui.plots import plain_log_axis
+
+    axis = Figure().subplots()
+    axis.plot([1, 2], [1.0, 8.0])
+    axis.set_yscale("log")
+    plain_log_axis(axis.yaxis)
+    axis.figure.canvas.draw()
+    labels = [t.get_text() for t in axis.get_yticklabels(minor=True)] + [t.get_text() for t in axis.get_yticklabels()]
+    assert not any("10^" in t or "×" in t or "\\times" in t for t in labels)

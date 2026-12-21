@@ -17,6 +17,23 @@ from PySide6.QtWidgets import (
 )
 
 
+class _Pane(QFrame):
+    """One of the two panes: a view chooser on top and the view below. Both panes are built the same way."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(3)
+        self.combo = QComboBox()
+        self.combo.setToolTip("The view shown in this pane")
+        self.stack = QStackedWidget()
+        layout.addWidget(self.combo)
+        layout.addWidget(self.stack, 1)
+        self.setMinimumWidth(0)
+
+
 class ViewArea(QWidget):
     """Holds every view once; the bar chooses which one is shown in the main pane and in the second pane."""
 
@@ -41,25 +58,28 @@ class ViewArea(QWidget):
         self.bar.setSpacing(2)
         self.bar.addStretch(1)
         self.split_box = QCheckBox("Two views")
-        self.split_box.setToolTip("Show a second view next to the first one")
-        self.second_box = QComboBox()
-        self.second_box.setToolTip("The view shown in the second pane")
+        self.split_box.setToolTip("Show a second view next to the first one; each pane then has its own chooser")
         self.bar.addWidget(self.split_box)
-        self.bar.addWidget(self.second_box)
         layout.addLayout(self.bar)
         self.header = QVBoxLayout()  # notices placed above the views (stale results, ...)
         self.header.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(self.header)
 
-        self.stacks = (QStackedWidget(), QStackedWidget())
+        self.panes = (_Pane(), _Pane())
+        self.stacks = (self.panes[0].stack, self.panes[1].stack)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        for stack in self.stacks:
-            self.splitter.addWidget(stack)
+        for pane in self.panes:
+            self.splitter.addWidget(pane)
+            self.splitter.setStretchFactor(self.splitter.count() - 1, 1)
         self.splitter.setChildrenCollapsible(False)
         layout.addWidget(self.splitter, 1)
-        self.stacks[1].hide()
+        self.panes[1].hide()
+        self.panes[0].combo.hide()
+        self.panes[0].setFrameShape(QFrame.Shape.NoFrame)
+        self._usable: dict[str, bool] = {}  # name -> button enabled and group shown
         self.split_box.toggled.connect(self._split_toggled)
-        self.second_box.activated.connect(lambda _: self.set_secondary(self.second_box.currentData()))
+        self.panes[0].combo.activated.connect(lambda _: self.show_view(self.panes[0].combo.currentData()))
+        self.panes[1].combo.activated.connect(lambda _: self.set_secondary(self.panes[1].combo.currentData()))
 
     # --- building ---------------------------------------------------------
     def add(self, name: str, title: str, widget: QWidget, group: str) -> None:
@@ -83,8 +103,9 @@ class ViewArea(QWidget):
         self._buttons[name] = button
         self.bar.insertWidget(self.bar.count() - 3, button)
         self._views[name] = (title, widget, group)
-        self.stacks[0].addWidget(widget)
-        self.second_box.addItem(title, name)
+        for pane in self.panes:
+            pane.combo.addItem(title, name)
+        self._usable[name] = True
         if not self.primary:
             self.primary = name
             button.setChecked(True)
@@ -103,11 +124,28 @@ class ViewArea(QWidget):
 
     def set_title(self, name: str, text: str) -> None:
         self._buttons[name].setText(text)
-        self.second_box.setItemText(self.second_box.findData(name), text)
+        for pane in self.panes:
+            pane.combo.setItemText(pane.combo.findData(name), text)
 
     # --- availability -----------------------------------------------------
     def set_enabled(self, name: str, enabled: bool) -> None:
         self._buttons[name].setEnabled(enabled)
+        self._usable[name] = enabled and self._views[name][2] not in self._hidden_groups
+        self._sync_choosers()
+
+    def _sync_choosers(self) -> None:
+        """The buttons (one view) and the pane choosers (two views) offer the same views."""
+        for pane in self.panes:
+            model = pane.combo.model()
+            for name, usable in self._usable.items():
+                item = model.item(pane.combo.findData(name))
+                if item is not None:
+                    item.setEnabled(usable or name in (self.primary, self.secondary))
+        two = self.two_views()
+        for name, button in self._buttons.items():
+            button.setVisible(not two and self._views[name][2] not in self._hidden_groups)
+        for group, line in self._separators.items():
+            line.setVisible(not two and group not in self._hidden_groups)
 
     def set_group_visible(self, group: str, visible: bool) -> None:
         if visible:
@@ -115,14 +153,8 @@ class ViewArea(QWidget):
         else:
             self._hidden_groups.add(group)
         for name in self.names(group):
-            self._buttons[name].setVisible(visible)
-            model = self.second_box.model()
-            row = self.second_box.findData(name)
-            item = model.item(row)
-            if item is not None:  # a hidden group cannot be chosen for the second pane
-                item.setEnabled(visible)
-        if group in self._separators:
-            self._separators[group].setVisible(visible)
+            self._usable[name] = visible and self._buttons[name].isEnabled()
+        self._sync_choosers()
         if self.primary in self.names(group) and not visible:
             self.show_view(next(n for n in self._views if self._views[n][2] not in self._hidden_groups))
         if self.secondary in self.names(group) and not visible:
@@ -150,10 +182,9 @@ class ViewArea(QWidget):
         self._place()
 
     def _split_toggled(self, on: bool) -> None:
-        self.stacks[1].setVisible(on)
-        self.second_box.setEnabled(on)
-        if on:
-            self.splitter.setSizes([1, 1])
+        self.panes[1].setVisible(on)
+        self.panes[0].combo.setVisible(on)
+        self.panes[0].setFrameShape(QFrame.Shape.StyledPanel if on else QFrame.Shape.NoFrame)
         self._place()
 
     def two_views(self) -> bool:
@@ -176,8 +207,18 @@ class ViewArea(QWidget):
             if stack.indexOf(widget) < 0:
                 stack.addWidget(widget)
             stack.setCurrentWidget(widget)
-        self.second_box.blockSignals(True)
-        self.second_box.setCurrentIndex(self.second_box.findData(self.secondary))
-        self.second_box.blockSignals(False)
+        for stack in self.stacks:  # a pane holds only its own view: every page adds to the width it needs
+            for index in reversed(range(stack.count())):
+                other = stack.widget(index)
+                if other is not stack.currentWidget():
+                    stack.removeWidget(other)
+                    other.setParent(None)
+        for pane, name in zip(self.panes, (self.primary, self.secondary), strict=True):
+            pane.combo.blockSignals(True)
+            pane.combo.setCurrentIndex(pane.combo.findData(name))
+            pane.combo.blockSignals(False)
+        self._sync_choosers()
+        if self.two_views():
+            self.splitter.setSizes([1000, 1000])  # both panes the same size
         self.changed.emit()
 

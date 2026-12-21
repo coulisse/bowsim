@@ -30,6 +30,17 @@ from bowsim.terrain_gis import earthworks
 matplotlib.rcParams.update(PLAIN_NUMBERS)
 
 
+def plain_log_axis(axis) -> None:
+    """Ticks of a logarithmic axis written as 1, 2, 3, 5, 10 instead of 10^0, 2 x 10^0."""
+    from matplotlib.ticker import FuncFormatter
+
+    def text(value, _position) -> str:
+        return f"{value:g}"
+
+    axis.set_major_formatter(FuncFormatter(text))
+    axis.set_minor_formatter(FuncFormatter(text))
+
+
 def azimuth_cut(pattern: np.ndarray, elevation: float) -> tuple[np.ndarray, np.ndarray]:
     els = np.unique(pattern[:, 1])
     cut = pattern[pattern[:, 1] == els[np.abs(els - elevation).argmin()]]
@@ -405,6 +416,7 @@ class LineChart(Chart):
         axis.set_xlabel("MHz")
         axis.set_ylabel("SWR")
         axis.set_yscale("log")
+        plain_log_axis(axis.yaxis)
         axis.legend()
         self.rows = [["f_mhz", "swr_feed", "swr_radio"], *zip(f, feed, radio)]
 

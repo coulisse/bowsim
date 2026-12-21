@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Changed
+- Two views: each pane has the same chooser (the buttons are for one view), either pane can show any view, both
+  have a frame and the same width (a pane no longer takes the width of the widest view it ever showed); the 3D
+  controls scroll sideways in a narrow pane. The SWR chart's log axis reads 1, 2, 3, 5, 10 instead of 2x10^0.
 - Settings > Length unit: metres, feet or inches. Every length in the property panels, the dialogs, the status line,
   the build sheets and the current plot follows it; wire diameters show in inches when it is imperial. Files and
   the solver keep metres. The terrain relief plots (km and metres above sea level) stay metric.

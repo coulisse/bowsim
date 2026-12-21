@@ -184,3 +184,23 @@ def test_every_template_can_be_inserted_from_the_dialog(qtbot):
     for name in templates.TEMPLATES:
         dialog.name.setCurrentText(name)
         assert dialog.build().family == name.split("+")[0]  # a loaded variant keeps the family of its base
+
+
+def test_two_panes_are_alike_and_every_view_can_go_in_either(window, qtbot):
+    area = window.area
+    area.set_two_views(True)
+    qtbot.wait(100)
+    first, second = area.panes
+    assert first.combo.isVisible() and second.combo.isVisible()  # one chooser in each pane, the same in both
+    assert [first.combo.itemText(i) for i in range(first.combo.count())] == \
+        [second.combo.itemText(i) for i in range(second.combo.count())]
+    assert not any(b.isVisible() for b in area._buttons.values())  # the buttons are for one view only
+    for name in ("3d", "plan", "front", "side"):
+        for pane_number in (0, 1):
+            (area.show_view if pane_number == 0 else area.set_secondary)(name)
+            qtbot.wait(30)
+            assert area.shown()[pane_number] == name and area.widget(name).isVisible()
+            assert area.widget(name).width() > 50 and area.widget(name).height() > 50
+    assert abs(first.width() - second.width()) <= 4  # equal panes
+    area.set_two_views(False)
+    assert all(b.isVisible() for n, b in area._buttons.items() if n in area.names("draw"))

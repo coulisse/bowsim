@@ -11,9 +11,11 @@ from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -267,8 +269,19 @@ class View3D(QWidget):
             button.setMaximumWidth(50)
             button.clicked.connect(lambda _=False, v=view: self.set_view(v))
             camera.addWidget(button)
-        layout.addLayout(bar)
-        layout.addLayout(camera)
+        controls = QWidget()  # scrolls sideways, so that a narrow pane is not forced wide by the buttons
+        column = QVBoxLayout(controls)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(bar)
+        column.addLayout(camera)
+        strip = QScrollArea()
+        strip.setWidget(controls)
+        strip.setWidgetResizable(True)
+        strip.setFrameShape(QFrame.Shape.NoFrame)
+        strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        strip.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        strip.setFixedHeight(controls.sizeHint().height() + strip.horizontalScrollBar().sizeHint().height() + 4)
+        layout.addWidget(strip)
         self.plotter = QtInteractor(self)
         layout.addWidget(self.plotter, 1)
         self.plotter.set_background("white")
