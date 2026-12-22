@@ -9,7 +9,6 @@ from importlib import resources
 import matplotlib
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import (
@@ -33,8 +32,10 @@ from bowsim.terrain_gis import earthworks
 
 matplotlib.rcParams.update(PLAIN_NUMBERS)
 
-# Light to mid blue only: the black coastlines must stay readable over the strongest gain, in both themes.
-WORLD_CMAP = LinearSegmentedColormap.from_list("world_gain", matplotlib.colormaps["Blues"](np.linspace(0.0, 0.7, 256)))
+# One hue per 3 dB step, all light enough for the black coastlines; the first one is "below the scale".
+WORLD_COLOURS = ("#f2f2f2", "#dcd6ee", "#c3c4f0", "#a6c8f5", "#8edcf0", "#8fe6c4", "#b4ea8a", "#e9f06e", "#ffd452",
+                 "#ffa647", "#ff7468")
+WORLD_STEP_DB = 3.0
 
 
 def plain_log_axis(axis) -> None:
@@ -143,7 +144,7 @@ def terrain_status(window, scenario) -> str:
 
 
 class ChartFrame(QWidget):
-    """Holds the chart canvas: the wheel resizes it around the pointer, a right drag moves it."""
+    """Holds the chart canvas: the wheel resizes it around the pointer, a left drag moves it."""
 
     ZOOM_RANGE = (0.5, 4.0)
     MINIMUM_HEIGHT = 320
@@ -195,7 +196,7 @@ class ChartFrame(QWidget):
                 self.zoom_by(1.15 ** steps, self.canvas.mapToParent(event.position().toPoint()))
             return True
         if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick) \
-                and event.button() == Qt.MouseButton.RightButton:
+                and event.button() == Qt.MouseButton.LeftButton:
             self._drag = event.globalPosition().toPoint()
             self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
             return True
@@ -204,7 +205,7 @@ class ChartFrame(QWidget):
             delta, self._drag = position - self._drag, position
             self._move(self.canvas.x() + delta.x(), self.canvas.y() + delta.y())
             return True
-        if kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.RightButton:
+        if kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
             self._drag = None
             self.canvas.unsetCursor()
             return True
@@ -233,7 +234,7 @@ class Chart(QWidget):
                                 ("+", "Larger (wheel)", lambda: self.zoom_by(1.25)),
                                 ("Fit", "Fit the chart to the window", lambda: self.zoom_by(None))):
             button = QPushButton(text)
-            button.setToolTip(tip + " · Right drag: move")
+            button.setToolTip(tip + " · Left drag: move")
             button.setMaximumWidth(40)
             button.clicked.connect(lambda _=False, f=slot: f())
             self.bar.addWidget(button)
@@ -336,14 +337,8 @@ class PatternChart(Chart):
                   if i < self.series.count() and self.series.item(i).checkState() == Qt.CheckState.Checked]
         current = self.window_.current_result()
         profiles = current.full.terrain_profiles if current is not None else None
-        if profiles:
-            grid = self.figure.add_gridspec(2, 2, height_ratios=[3, 2])
-            left = self.figure.add_subplot(grid[0, 0], projection="polar")
-            right = self.figure.add_subplot(grid[0, 1], projection="polar")
-            section, skyline = self.figure.add_subplot(grid[1, 0]), self.figure.add_subplot(grid[1, 1])
-        else:
-            left = self.figure.add_subplot(1, 2, 1, projection="polar")
-            right = self.figure.add_subplot(1, 2, 2, projection="polar")
+        left = self.figure.add_subplot(1, 2, 1, projection="polar")
+        right = self.figure.add_subplot(1, 2, 2, projection="polar")
         difference = self.difference.isChecked()
         unit = "difference in dB" if difference else "gain in dBi"
         self.rows = [["series", "cut", "angle_deg", "gain_db"]]
@@ -391,7 +386,7 @@ class PatternChart(Chart):
             axis.set_yticklabels([f"{v:g}" for v in rings], fontsize=7)
             axis.set_rlabel_position(135 if axis is left else 90)
         if profiles:
-            self._terrain_panels(profiles, current.full, azimuth, right, (floor, ceiling), section, skyline)
+            shade_blocked(right, profiles, azimuth, antenna_height(current.full), (floor, ceiling))
         if curves:
             self.figure.legend(*left.get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=8)
         for name, r in chosen:
@@ -402,29 +397,30 @@ class PatternChart(Chart):
         self.canvas.draw_idle()
 
 
-    def _terrain_panels(self, profiles, scenario, azimuth, polar, limits, section, skyline) -> None:
-        """Relief along the chosen azimuth, the skyline all round, and the blocked sector on the elevation cut."""
-        origin = self.window_.doc.project.project_meta.origin_wgs84
-        base = origin.alt_m if origin else 0.0
-        height = antenna_height(scenario)
-        key, blocked = draw_section(section, profiles, azimuth, base, height)
-        azimuths = np.array(sorted(profiles))
-        angles = np.array([horizon_angle(*sides_of(profiles[a])[0], height)[0] for a in azimuths])
-        skyline.fill_between(azimuths, 0, np.maximum(angles, 0), color="#a1887f")
-        skyline.plot(azimuths, angles, color="#5d4037", linewidth=1)
-        skyline.axvline(key, color="#d50000", linewidth=1)
-        skyline.set_xlim(0, 360)
-        skyline.set_xlabel("Azimuth (°)", fontsize=8)
-        skyline.set_ylabel("Skyline elevation (°)", fontsize=8)
-        skyline.set_title("Terrain horizon seen from the antenna", fontsize=10)
-        skyline.tick_params(labelsize=8)
-        self.rows += [["terrain skyline", "azimuth_deg", "elevation_deg"],
-                      *[("", float(a), float(e)) for a, e in zip(azimuths, angles)]]
-        # Sector hidden by the terrain on the elevation cut: 0..h1 on the chosen side, 180-h2..180 on the other.
-        for start, stop in ((0.0, blocked[0]), (180.0 - blocked[1], 180.0)):
-            if stop - start > 0.2:
-                theta = np.radians(np.linspace(start, stop, 30))
-                polar.fill_between(theta, limits[0], limits[1], color="0.55", alpha=0.45, linewidth=0)
+def shade_blocked(polar, profiles: dict, azimuth: float, height: float, limits: tuple[float, float]) -> None:
+    """Grey out, on the elevation cut, the angles hidden by the terrain on both sides of ``azimuth``."""
+    _, profile = nearest_profile(profiles, azimuth)
+    blocked = [horizon_angle(*side, height)[0] for side in sides_of(profile)]
+    # 0..h1 on the chosen side, 180-h2..180 on the other.
+    for start, stop in ((0.0, blocked[0]), (180.0 - blocked[1], 180.0)):
+        if stop - start > 0.2:
+            theta = np.radians(np.linspace(start, stop, 30))
+            polar.fill_between(theta, limits[0], limits[1], color="0.55", alpha=0.45, linewidth=0)
+
+
+def draw_skyline(axis, profiles: dict, marked: float, height: float) -> tuple[np.ndarray, np.ndarray]:
+    """Elevation of the terrain horizon all round; returns the azimuths and angles."""
+    azimuths = np.array(sorted(profiles))
+    angles = np.array([horizon_angle(*sides_of(profiles[a])[0], height)[0] for a in azimuths])
+    axis.fill_between(azimuths, 0, np.maximum(angles, 0), color="#a1887f")
+    axis.plot(azimuths, angles, color="#5d4037", linewidth=1)
+    axis.axvline(marked, color="#d50000", linewidth=1)
+    axis.set_xlim(0, 360)
+    axis.set_xlabel("Azimuth (°)", fontsize=8)
+    axis.set_ylabel("Skyline elevation (°)", fontsize=8)
+    axis.set_title("Terrain horizon seen from the antenna", fontsize=10)
+    axis.tick_params(labelsize=8)
+    return azimuths, angles
 
 
 def draw_section(axis, profiles: dict, azimuth: float, base: float, height: float) -> tuple[float, list[float]]:
@@ -488,10 +484,12 @@ class LineChart(Chart):
         current = self.window_.current_result()
         lons, lats, gain = world_gain.gain_map(current.full.pattern, origin.lat, origin.lon, elevation)
         top = float(np.nanmax(gain))
-        image = axis.pcolormesh(lons, lats, gain, cmap=WORLD_CMAP, vmin=top - 30, vmax=top, shading="auto")
+        levels = top - WORLD_STEP_DB * np.arange(len(WORLD_COLOURS) - 1, -1, -1)
+        image = axis.contourf(lons, lats, gain, levels=levels, colors=WORLD_COLOURS, extend="min")
         for line in coastline():
             axis.plot(line[:, 0], line[:, 1], color="black", linewidth=0.8)
-        axis.plot([origin.lon], [origin.lat], "o", color="#d50000", markersize=6, label="station")
+        axis.plot([origin.lon], [origin.lat], "*", color="white", markeredgecolor="black", markersize=12,
+                  label="station")
         axis.set_xlim(-180, 180)
         axis.set_ylim(-90, 90)
         axis.set_aspect("equal")
@@ -502,7 +500,7 @@ class LineChart(Chart):
         axis.set_ylabel("Latitude (°)", fontsize=8)
         axis.tick_params(labelsize=8)
         axis.legend(loc="lower left", fontsize=8)
-        self.figure.colorbar(image, ax=axis, label="Gain (dBi)", shrink=0.7)
+        self.figure.colorbar(image, ax=axis, label="Gain (dBi)", shrink=0.7, ticks=levels, format="%.0f")
         axis.set_title(f"Antenna gain towards each place at {elevation:g}° take-off (Pattern view, Elevation slider)\n"
                        "Where the antenna POINTS, not where signals ARRIVE: no ionosphere, path or time modelled",
                        fontsize=8)
@@ -524,15 +522,20 @@ class LineChart(Chart):
         dem = self.window_.dem()
         edits = self.window_.doc.project.environment.terrain_edits
         mapped = dem is not None or bool(edits)
-        grid = self.figure.add_gridspec(2 if mapped else 1, 1, height_ratios=[3, 2] if mapped else [1])
-        section = self.figure.add_subplot(grid[-1, 0])
-        key, _ = draw_section(section, profiles, azimuth, base, antenna_height(current.full))
+        # Relief map on the left (when there is one), section above the skyline on the right.
+        grid = self.figure.add_gridspec(2, 2 if mapped else 1)
+        section, skyline = self.figure.add_subplot(grid[0, -1]), self.figure.add_subplot(grid[1, -1])
+        height = antenna_height(current.full)
+        key, _ = draw_section(section, profiles, azimuth, base, height)
+        azimuths, angles = draw_skyline(skyline, profiles, key, height)
         _, (d, h) = nearest_profile(profiles, azimuth)
-        self.rows = [["distance_m", "altitude_m"], *[(float(a), float(base + b)) for a, b in zip(d, h)]]
+        self.rows = [["distance_m", "altitude_m"], *[(float(a), float(base + b)) for a, b in zip(d, h)],
+                     ["azimuth_deg", "skyline_elevation_deg"],
+                     *[(float(a), float(e)) for a, e in zip(azimuths, angles)]]
         if not mapped:
             return
         radius = max(p[0][-1] for p in profiles.values())
-        axis = self.figure.add_subplot(grid[0, 0])
+        axis = self.figure.add_subplot(grid[:, 0])
         x = np.linspace(-radius, radius, 181)
         xx, yy = np.meshgrid(x, x)
         covered = np.isfinite(dem.altitude(xx.ravel(), yy.ravel())).reshape(xx.shape) if dem else True

@@ -19,16 +19,18 @@ from bowsim.schema.station import Library, Station
 
 
 class StationList(QDialog):
-    """``action`` after accept is 'edit', 'antenna' or 'none'; ``station`` is the chosen one."""
+    """``action`` after accept is 'edit', 'antenna', 'use' or 'none'; ``station`` is the chosen one."""
 
-    def __init__(self, parent, library: Library, for_new_antenna: bool = False) -> None:
+    def __init__(self, parent, library: Library, for_new_antenna: bool = False,
+                 change: bool = False) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Station for the new antenna" if for_new_antenna else "My stations")
+        self.setWindowTitle("Station for the new antenna" if for_new_antenna else
+                            "Change station of this antenna" if change else "My stations")
         self.resize(460, 360)
         self.library = library
         self.action, self.station = "", None
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Choose a station:" if for_new_antenna else
+        layout.addWidget(QLabel("Choose a station:" if for_new_antenna or change else
                                 "A station is your house and surroundings, drawn once for all antennas."))
         self.list = QListWidget()
         layout.addWidget(self.list)
@@ -40,6 +42,7 @@ class StationList(QDialog):
                 (manage, "rename", "Rename…", self.rename), (manage, "delete", "Delete…", self.delete),
                 (use, "edit", "Edit station", lambda: self._done("edit")),
                 (use, "antenna", "New antenna here", lambda: self._done("antenna")),
+                (use, "use", "Use for this antenna", lambda: self._done("use")),
                 (use, "none", "Without a station", lambda: self._done("none")),
                 (use, "close", "Cancel", self.reject)):
             button = QPushButton(text)
@@ -49,8 +52,13 @@ class StationList(QDialog):
         layout.addLayout(manage)
         layout.addLayout(use)
         self.buttons["none"].setVisible(for_new_antenna)
-        self.buttons["antenna" if for_new_antenna else "edit"].setDefault(True)
-        self.list.itemDoubleClicked.connect(lambda _: self._done("antenna" if for_new_antenna else "edit"))
+        self.buttons["use"].setVisible(change)
+        if change:  # choosing only: stations are managed from Station > Open station
+            for key in ("new", "duplicate", "rename", "delete", "edit", "antenna"):
+                self.buttons[key].setVisible(False)
+        default = "use" if change else "antenna" if for_new_antenna else "edit"
+        self.buttons[default].setDefault(True)
+        self.list.itemDoubleClicked.connect(lambda _: self._done(default))
         self.refresh()
 
     def refresh(self, select: str | None = None) -> None:
@@ -60,7 +68,7 @@ class StationList(QDialog):
         ids = [s.id for s in self.stations]
         if ids:
             self.list.setCurrentRow(ids.index(select) if select in ids else 0)
-        for key in ("duplicate", "rename", "delete", "edit", "antenna"):
+        for key in ("duplicate", "rename", "delete", "edit", "antenna", "use"):
             self.buttons[key].setEnabled(bool(ids))
 
     def current(self) -> Station | None:

@@ -134,12 +134,14 @@ def test_pattern_and_terrain_views_show_the_relief(qtbot, project, tmp_path, mon
     window._finished([result], window.doc.revision)
     assert window.area.shown() == ["plan", "pattern"]  # the first results appear next to the antenna
     assert "Terrain: INCLUDED" in window.patterns.info.text()
-    assert len(window.patterns.figure.axes) == 4  # azimuth, elevation, relief section, skyline
+    assert len(window.patterns.figure.axes) == 2  # the relief is in the Terrain view only
     window.patterns.azimuth.setValue(90)  # the hill is to the East
     window.area.show_view("terrain")
     assert window.charts["terrain"].rows[0] == ["distance_m", "altitude_m"]
-    assert len(window.charts["terrain"].figure.axes) >= 3  # relief map, colour bar, section
-    east = dict(window.charts["terrain"].rows[1:])
+    assert len(window.charts["terrain"].figure.axes) >= 4  # relief map, colour bar, section, skyline
+    rows = window.charts["terrain"].rows
+    split = rows.index(["azimuth_deg", "skyline_elevation_deg"])  # the section comes first, then the skyline
+    east = dict(rows[1:split])
     assert max(east.values()) == pytest.approx(450.0, abs=1.0)  # 350 m station altitude + a 100 m hill
     flat = simulate_frequency(hill, 14.1, "draft", make_engine(), convergence=False)
     window._finished([flat], window.doc.revision)

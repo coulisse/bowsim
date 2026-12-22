@@ -314,7 +314,7 @@ class View3D(QWidget):
         layout.addWidget(self.plotter, 1)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color:palette(mid); padding:2px")
+        self.hint.setStyleSheet("color:palette(window-text); padding:2px")
         layout.addWidget(self.hint)
         self.apply_theme()
         self.plotter.add_axes(xlabel="East", ylabel="North", zlabel="Up")

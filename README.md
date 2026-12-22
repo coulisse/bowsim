@@ -18,7 +18,7 @@ HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solve
 | M5 | Not started |
 
 ![Plan view and radiation pattern side by side](docs/screenshots/workspace.png)
-![Radiation pattern, relief section and skyline](docs/screenshots/patterns.png)
+![Radiation pattern](docs/screenshots/patterns.png)
 ![Relief around the station and section towards one azimuth](docs/screenshots/terrain.png)
 ![Current distribution](docs/screenshots/currents.png)
 
@@ -131,9 +131,9 @@ Terrain and surroundings (M3):
   in the warnings until you change them.
 - Radiation pattern over the terrain profiles (reflection and wedge diffraction), with the flat-ground curve
   for comparison. The `Pattern` view is large and says whether the relief was used (and why not); with terrain
-  it adds the relief section along the chosen azimuth, the skyline seen from the antenna all round, and the
-  sector hidden by hills on the elevation cut. The `Terrain` view shows the relief around the station as the
-  simulation sees it.
+  it greys out the sector hidden by hills on the elevation cut. The `Terrain` view shows the relief around the
+  station as the simulation sees it, the section along the chosen azimuth and the skyline seen from the antenna
+  all round.
 - Terrain edits: `Hill or hollow` adds a smooth hill (or a hollow, with a negative height) to the elevation data or
   to flat ground; an "island" radius keeps the ground around your house as it was (a house raised above, or sunk
   into, its surroundings). They appear in the 3D ground and in the relief views and **they change the far field
@@ -156,10 +156,17 @@ Planned or missing:
 
 ## Requirements and installation
 
+Saving: the **station** (house, terrain, obstacles) is kept in your station list (`Station > Save station`, no file to
+choose); the **antenna** is a `.json` file (`File > Save antenna`) that points to its station.
+
+To install a released version, download the `.whl` from the GitHub releases page and run
+`uv tool install --python 3.12 ./bowsim-<version>-py3-none-any.whl`, then `bowsim-gui`. A release is made by setting
+`version` in `pyproject.toml` and pushing the matching `v<version>` tag. To run from the sources, see below.
+
 - Linux or Windows, [uv](https://docs.astral.sh/uv/), Python 3.12 (pinned in `.python-version`; uv downloads it if missing; the tests also passed with 3.15).
 - The NEC-2 solver is **PyNEC**, installed by `uv sync`: no external program is needed, on Linux and Windows.
   To use the external **nec2++** program instead (<https://github.com/tmolteno/necpp>, installed by you), set
-  `BOWSIM_NEC2` to its full path or choose it in `Simulate > NEC-2 solver…`. If you install it under your home
+  `BOWSIM_NEC2` to its full path or choose it in `Settings > NEC-2 solver…`. If you install it under your home
   directory, BowSim adds the sibling `lib` directory to the loader path by itself.
 
 **Windows:** `run.bat` starts the program (`uv sync` first). Everything BowSim needs, solver included, comes from
@@ -174,13 +181,13 @@ uv run bowsim-gui examples/efhw_station.json
 ```
 
 In the GUI: draw or edit the scene, press F5 to choose bands or frequencies and simulate. The station
-position is under `Station > Position on the map…`. `Simulate > NEC-2 solver…` switches between PyNEC and an external `nec2++`.
+position is under `Station > Position on the map…`. `Settings > NEC-2 solver…` switches between PyNEC and an external `nec2++`.
 
 ## The window
 
 - **One large working area.** The bar above it chooses the view: `Plan / map`, `3D`, `Front`, `Side`, and, once
   there are results, `Pattern`, `Terrain`, `SWR`, `R/X`, `Losses`, `Currents`, `Summary`, `Assumptions` and
-  `Checks` (Ctrl+1 to Ctrl+9 also work). On the result charts the wheel zooms around the pointer and a right drag
+  `Checks` (Ctrl+1 to Ctrl+9 also work). On the result charts the wheel zooms around the pointer and a left drag
   moves the drawing (`Fit` restores it). `Two views` (Ctrl+\) shows a second view next to the first, for
   example the plan and the pattern; a view that is already shown in the other pane swaps places.
 - **3D view**: the left button turns the view, the right one moves it, the wheel zooms (`Left button turns` swaps
@@ -213,7 +220,7 @@ station it uses, so you draw the station once and any number of antennas can be 
 - `File > Save a standalone copy (with the station inside)…` writes a file that opens on another computer
   (older antenna files are like that too).
 
-1. `Station > My stations…` > `New…`: the Station workspace opens.
+1. `Station > Open station…` > `New…`: the Station workspace opens.
 2. `Station > Position on the map…`: search an address (or type a locator or coordinates), drag and zoom the map, click
    on your house, `Use this position`. Then choose what to download (elevation, buildings).
 3. Draw or correct your house, trees, poles, anchor points and the shack. `Save station`.

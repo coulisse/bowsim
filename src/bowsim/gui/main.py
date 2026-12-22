@@ -265,17 +265,18 @@ class MainWindow(Workspaces, QMainWindow):
 
         # File: files only.
         file = menu.addMenu("&File")
+        file.setToolTipsVisible(True)
         self._action(file, "New antenna…", self.new, "Ctrl+N")
-        open_action = self._action(file, "Open…", self.open, "Ctrl+O")
-        save_action = self._action(file, "Save", self.save, "Ctrl+S")
-        antenna_files = [self._action(file, "Save as…", lambda: self.save(True)),
+        open_action = self._action(file, "Open antenna…", self.open, "Ctrl+O")
+        save_action = self.save_action = self._action(file, "Save antenna", self.save, "Ctrl+S")
+        antenna_files = [self._action(file, "Save antenna as…", lambda: self.save(True)),
                          self._action(file, "Save a standalone copy (with the station inside)…", self.save_standalone)]
         file.addSeparator()
-        antenna_files.append(self._action(file, "Import .nec antenna…", self.import_nec))
-        antenna_files.append(self._action(file, "Export .nec…", self.export_nec))
-        antenna_files.append(self._action(file, "Export results (CSV, JSON, PNG, HTML)…", self.export_results))
+        antenna_files.append(self._action(file, "Import antenna (.nec)…", self.import_nec))
+        antenna_files.append(self._action(file, "Export antenna (.nec)…", self.export_nec))
+        antenna_files.append(self._action(file, "Export simulation results (CSV, JSON, PNG, HTML)…", self.export_results))
         file.addSeparator()
-        self.recent_menu = file.addMenu("Open recent")
+        self.recent_menu = file.addMenu("Open recent antenna")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         file.addSeparator()
         self._action(file, "Quit", self.close, "Ctrl+Q")
@@ -291,13 +292,19 @@ class MainWindow(Workspaces, QMainWindow):
         stations = menu.addMenu("S&tation")
         workspaces = QActionGroup(self)
         self.station_action = self._action(stations, "Work on the station", self.open_station_workspace)
-        self.antenna_action = self._action(stations, "Work on the antenna", self.open_antenna_workspace)
+        antenna = QMenu("&Antenna", self)
+        self.antenna_action = self._action(antenna, "Work on the antenna", self.open_antenna_workspace)
+        antenna.addSeparator()
         for action in (self.station_action, self.antenna_action):
             action.setCheckable(True)
             workspaces.addAction(action)
         stations.addSeparator()
-        self._action(stations, "My stations…", self.show_stations)
+        stations.setToolTipsVisible(True)
+        self._action(stations, "Open station…", self.show_stations).setToolTip(
+            "A station is the place (house, terrain, obstacles), kept in your station list")
         self.save_station_action = self._action(stations, "Save station", self.save_station)
+        self.save_station_action.setToolTip("Store the place in your station list; no file to choose")
+        self.change_station_action = self._action(stations, "Change station of this antenna…", self.change_station)
         self._action(stations, "Create station from this antenna file…", self.station_from_project)
         stations.addSeparator()
         buildings = [self._action(stations, "Edit building…", self.edit_building, "Ctrl+E"),
@@ -315,7 +322,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.map_action.setCheckable(True)
 
         # Antenna and Simulate.
-        antenna = menu.addMenu("&Antenna")
+        menu.addMenu(antenna)
         self.antenna_only_actions = [
             self._action(antenna, "Insert template…", self.insert_template, "Ctrl+T"),
             self._action(antenna, "Find antennas for my bands…", self.find_antennas, "Ctrl+F"), *antenna_files]
@@ -324,8 +331,6 @@ class MainWindow(Workspaces, QMainWindow):
         self.simulate_action = self._action(run, "Simulate…", self.simulate_dialog, "F5")
         self.antenna_only_actions.append(self.simulate_action)
         self._action(run, "Cancel", self.cancel_simulation)
-        run.addSeparator()
-        self._action(run, "NEC-2 solver…", self.choose_solver)
 
         # Draw: the same tools as the palette, in groups.
         draw = menu.addMenu("&Draw")
@@ -386,6 +391,7 @@ class MainWindow(Workspaces, QMainWindow):
             look_group.addAction(action)
             looks.addAction(action)
         self._action(settings, "Map tile URL…", self.choose_tile_url)
+        self._action(settings, "NEC-2 solver…", self.choose_solver)
         help_ = menu.addMenu("&Help")
         self._action(help_, "About BowSim", self.about)
         self._action(help_, "Data sources and attribution", lambda: QMessageBox.information(
@@ -393,7 +399,6 @@ class MainWindow(Workspaces, QMainWindow):
         self._action(help_, "Licence", lambda: LicenseDialog(self).exec())
 
         # One toolbar: where am I, files, history, the two main jobs.
-        bar.addWidget(QLabel(" Working on: "))
         bar.addAction(self.station_action)
         bar.addAction(self.antenna_action)
         self.workspace_label = QLabel()
@@ -938,12 +943,12 @@ class MainWindow(Workspaces, QMainWindow):
         if path is None:
             if not self._confirm_discard():
                 return
-            path, _ = QFileDialog.getOpenFileName(self, "Open project", "", "BowSim projects (*.json)")
+            path, _ = QFileDialog.getOpenFileName(self, "Open antenna", "", "BowSim projects (*.json)")
         if path:
             try:
                 project, problem = load_antenna(path, self.library())
             except (ValueError, OSError) as error:
-                QMessageBox.warning(self, "Open project", str(error))
+                QMessageBox.warning(self, "Open antenna", str(error))
                 return
             self._clear_results()
             self.doc.reset(project, path)
@@ -1114,7 +1119,7 @@ class MainWindow(Workspaces, QMainWindow):
         try:
             engine = self.engine()
         except EngineError as error:
-            QMessageBox.warning(self, "Solver", f"{error}\nUse Simulate > NEC-2 solver.")
+            QMessageBox.warning(self, "Solver", f"{error}\nUse Settings > NEC-2 solver.")
             return False
         revision = self.doc.revision
         self.worker = Simulation(self.doc.project.model_copy(deep=True), frequencies, preset, engine, convergence)

@@ -52,6 +52,8 @@ class Workspaces:
         self.station_action.setChecked(station)
         self.antenna_action.setChecked(not station)
         self.save_station_action.setEnabled(station)
+        self.change_station_action.setEnabled(not station)
+        self.save_action.setText("Save station" if station else "Save antenna")
         self.area.set_group_visible("results", not station)  # nothing to simulate: the room goes to the map
         self.palette.refresh()
         hidden = set(ANTENNA_LAYERS) if station else set()
@@ -152,6 +154,25 @@ class Workspaces:
             self.new_antenna(dialog.station)
         else:
             self.new_antenna(None)
+
+    def change_station(self) -> None:
+        """Move the open antenna to another saved station."""
+        if self.station is not None:
+            return
+        if not self.library().all():
+            self.doc.message.emit("No saved station yet: create one with Station > Open station")
+            return
+        dialog = StationList(self, self.library(), change=True)
+        if dialog.exec():
+            self.use_station(dialog.station)
+
+    def use_station(self, station: Station) -> None:
+        self.cancel_simulation()
+        self.doc.adopt_station(station.apply(self.doc.project))
+        self.doc.message.emit(f"Using station '{station.name}' for this antenna")
+        self.refresh_workspace()
+        self.show_results()
+        self.fit()
 
     def new_antenna(self, station: Station | None) -> None:
         if not self.leave_station() or not self._confirm_discard():

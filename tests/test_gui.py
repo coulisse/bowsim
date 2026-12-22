@@ -9,7 +9,7 @@ if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
     pytest.skip("GUI tests need a display (xvfb-run)", allow_module_level=True)
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QComboBox, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QComboBox, QInputDialog, QLabel, QMessageBox
 
 from bowsim.gui.document import Document
 from bowsim.gui.main import MainWindow
@@ -510,7 +510,7 @@ def test_chart_zoom_buttons(window):
     assert chart.zoom == chart.frame.ZOOM_RANGE[1]
 
 
-def test_wheel_zooms_every_chart_around_the_pointer_and_right_drag_moves_it(window, qtbot):
+def test_wheel_zooms_every_chart_around_the_pointer_and_left_drag_moves_it(window, qtbot):
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QMouseEvent, QWheelEvent
     from PySide6.QtWidgets import QApplication
@@ -536,11 +536,11 @@ def test_wheel_zooms_every_chart_around_the_pointer_and_right_drag_moves_it(wind
 
         start = chart.canvas.pos()
         grab = QPoint(200, 200)
-        right, none = Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
+        left, none = LEFT, Qt.MouseButton.NoButton
         target = chart.canvas.mapToGlobal(grab) + QPoint(30, 40)
-        mouse(chart.canvas, QMouseEvent.Type.MouseButtonPress, grab, right, right)
-        mouse(chart.canvas, QMouseEvent.Type.MouseMove, chart.canvas.mapFromGlobal(target), none, right)
-        mouse(chart.canvas, QMouseEvent.Type.MouseButtonRelease, grab, right, none)
+        mouse(chart.canvas, QMouseEvent.Type.MouseButtonPress, grab, left, left)
+        mouse(chart.canvas, QMouseEvent.Type.MouseMove, chart.canvas.mapFromGlobal(target), none, left)
+        mouse(chart.canvas, QMouseEvent.Type.MouseButtonRelease, grab, left, none)
         assert chart.canvas.pos() == start + QPoint(30, 40)
         chart.zoom_by(None)
         assert chart.canvas.pos() == QPoint(0, 0)
@@ -610,4 +610,47 @@ def test_world_map_chart_draws_gain_towards_places(window, monkeypatch):
     meta.origin_wgs84 = Origin(lat=45.0, lon=8.0, alt_m=100)
     chart.refresh()
     assert chart.rows[0] == ["longitude", "latitude", "gain_dbi"] and len(chart.rows) > 1000
+    window.results = []
+
+
+def test_menus_say_whether_they_act_on_the_antenna_or_the_station(window):
+    menus = {a.text().replace("&", ""): [x.text() for x in a.menu().actions() if x.text()]
+             for a in window.menuBar().actions()}
+    assert {"Open antenna…", "Save antenna", "Save antenna as…", "Export antenna (.nec)…"} <= set(menus["File"])
+    assert {"Open station…", "Save station", "Change station of this antenna…"} <= set(menus["Station"])
+    assert "Work on the antenna" in menus["Antenna"] and "Work on the antenna" not in menus["Station"]
+    assert "NEC-2 solver…" in menus["Settings"] and "NEC-2 solver…" not in menus["Simulate"]
+    assert not any("Working on" in label.text() for label in window.main_bar.findChildren(QLabel))
+
+
+def test_change_station_of_the_open_antenna(window):
+    from bowsim.schema.station import Station
+
+    station = Station(name="Field day")
+    window.use_station(station)
+    meta = window.doc.project.project_meta
+    assert (meta.station_id, meta.station_name) == (station.id, "Field day")
+    assert window.doc.dirty and "Field day" in window.workspace_label.text()
+
+
+def test_every_view_belongs_to_the_window_before_it_is_first_shown(window):
+    assert all(window.area.widget(name).window() is window for name in window.area.names())
+
+
+def test_terrain_charts_live_in_the_terrain_view_only(window, monkeypatch):
+    from types import SimpleNamespace
+
+    distance = np.linspace(-2000, 2000, 81)
+    profiles = {float(a): (distance, np.abs(distance) / 40) for a in range(0, 360, 30)}
+    angles = np.array([[a, e, 0, 0, 5.0 - e / 30] for a in range(0, 360, 10) for e in range(0, 91, 10)], float)
+    full = SimpleNamespace(pattern=angles, flat_pattern=None, terrain_profiles=profiles, max_gain_dbi=5.0,
+                           takeoff_deg=10.0, segment_role=["antenna"], segment_ends=np.full((1, 2, 3), 8.0))
+    fake = SimpleNamespace(f_mhz=14.0, full=full, reference=full, difference=angles)
+    window.results = [fake]
+    monkeypatch.setattr(window, "current_result", lambda: fake)
+    window.patterns.refresh()
+    assert [a.name for a in window.patterns.figure.axes] == ["polar", "polar"]
+    window.charts["terrain"].refresh()
+    titles = [a.get_title() for a in window.charts["terrain"].figure.axes]
+    assert any("horizon" in title for title in titles) and any(title.startswith("Relief") for title in titles)
     window.results = []

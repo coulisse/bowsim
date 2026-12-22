@@ -20,7 +20,7 @@ class ToolPalette(QScrollArea):
         self._groups: list[tuple[QLabel, list[tuple[QToolButton, QAction]]]] = []
         for title, actions in groups:
             heading = QLabel(title.upper())
-            heading.setStyleSheet("color:#666; font-size:9px; font-weight:bold; padding-top:7px")
+            heading.setStyleSheet("color:palette(window-text); font-size:9px; font-weight:bold; padding-top:7px")
             layout.addWidget(heading)
             row = []
             for action in actions:
@@ -33,7 +33,8 @@ class ToolPalette(QScrollArea):
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
                 button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 button.setStyleSheet("QToolButton { text-align:left; padding:3px 6px; } "
-                                     "QToolButton:checked { background:#bbdefb; font-weight:bold; }")
+                                     "QToolButton:checked { background:palette(highlight); color:palette(highlighted-text); "
+                                     "font-weight:bold; }")
                 layout.addWidget(button)
                 row.append((button, action))
                 action.changed.connect(self.refresh)

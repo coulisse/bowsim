@@ -103,6 +103,9 @@ class ViewArea(QWidget):
         self._buttons[name] = button
         self.bar.insertWidget(self.bar.count() - 3, button)
         self._views[name] = (title, widget, group)
+        # Part of the window from the start: adding the OpenGL view later makes Qt close and recreate the window.
+        widget.setParent(self)
+        widget.hide()
         for pane in self.panes:
             pane.combo.addItem(title, name)
         self._usable[name] = True
@@ -212,7 +215,8 @@ class ViewArea(QWidget):
                 other = stack.widget(index)
                 if other is not stack.currentWidget():
                     stack.removeWidget(other)
-                    other.setParent(None)
+                    other.setParent(self)
+                    other.hide()
         for pane, name in zip(self.panes, (self.primary, self.secondary), strict=True):
             pane.combo.blockSignals(True)
             pane.combo.setCurrentIndex(pane.combo.findData(name))

@@ -2,15 +2,26 @@
 
 ## Unreleased
 
+### Changed (menus and views)
+- Menus say whether they act on the antenna or the station (`Open antenna…`, `Save antenna`, `Open station…`,
+  `Save station`; Ctrl+S is labelled with what it saves). New `Station > Change station of this antenna…`.
+- `Work on the antenna` moved to the Antenna menu, `NEC-2 solver…` to Settings; "Working on:" removed.
+- The relief section and the skyline are in the Terrain view only; the Pattern view keeps the two polar cuts.
+- Dark theme: readable 3D mouse help, tool group titles and selected tool.
+- The window no longer closes and reopens the first time the 3D view is shown.
+
+### Added (releases)
+- GitHub Actions: tests on every push; a release with the Python package when a `v*` tag is pushed.
+
 ### Added (appearance, files, maps)
 - Settings > Theme: follow the system, light or dark. The charts, the plan view and the 3D view follow it,
   from the next start.
 - World map view (results): the gain of the antenna towards every place on Earth at one take-off angle, on a plain
   planisphere with Natural Earth coastlines (public domain, bundled). It shows where the antenna points, NOT where
   signals arrive: no ionosphere, path length or time is modelled (spherical-Earth great-circle bearing).
-- Charts: the wheel (and the -, + and Fit buttons) zooms every chart, a right drag moves it in any direction.
+- Charts: the wheel (and the -, + and Fit buttons) zooms every chart, a left drag moves it in any direction.
 - 3D view: the view turns about the station, not about the centre of the map.
-- World map: black coastlines on a light-to-mid blue gain scale, so that both can be read.
+- World map: black coastlines on light colour bands, one every 3 dB of gain.
 - File > Open recent (last 10 files); the window title shows the file name; Help > About names the author and says
   the software was developed with AI, with a link to the GitHub page.
 - Settings > Map tile URL: the tile server template, with the OpenStreetMap standard server as the default.
