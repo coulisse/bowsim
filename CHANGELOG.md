@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added (comparison, report, icon)
+- `Compare` view: kept simulation runs of one or more antennas side by side, with CSV export; `Keep results for
+  comparison` keeps the whole run (formerly "Pin for comparison", one frequency) and overlays it on `Pattern` and
+  `SWR`.
+- `File > Export report`: PDF or HTML with drawings, cut list, materials and simulation results.
+- Application icon; `bowsim-gui --install-launcher` adds it to the Linux applications menu.
+- Documentation: updated screenshots, test count and Windows note.
+
 ### Changed (icons, terrain)
 - Icons on the toolbar and on the drawing tools (QtAwesome, Material Design Icons); tool icons keep the colour of
   the object they create.

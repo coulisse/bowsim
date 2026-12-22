@@ -197,7 +197,7 @@ def test_background_simulation_results_and_stale_mark(qtbot, window, tmp_path):
         window.view3d.mode.setCurrentText(mode)
         assert "lobe" in window.view3d.actors
     window.pin_results()
-    assert window.patterns.series.count() == 3
+    assert window.patterns.series.count() == 4  # both frequencies of the run are kept
     window.doc.edit(lambda p: setattr(p.rf_station, "tx_power_w", 50.0))
     assert window.stale.isVisible()
 

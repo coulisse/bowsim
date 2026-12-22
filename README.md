@@ -1,4 +1,4 @@
-# BowSim
+# <img src="src/bowsim/gui/data/bowsim.svg" alt="" width="48" align="top"> BowSim
 
 > **AI disclosure:** this project was developed with the assistance of generative AI. Code, tests and
 > documentation were largely AI-generated. Results have not been independently validated unless
@@ -15,7 +15,7 @@ HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solve
 | M2: graphical application | Implemented; automated tests pass; **manual testing still to be done** |
 | M3: terrain and buildings | Implemented; automated tests pass; **manual testing still to be done**; not compared with measurements |
 | M4: Antenna Advisor | Implemented; automated tests pass; **manual testing still to be done** |
-| M5 | Not started |
+| M5 | Started: CI, tagged releases, icon, report; installers missing |
 
 ![Plan view and radiation pattern side by side](docs/screenshots/workspace.png)
 ![Radiation pattern](docs/screenshots/patterns.png)
@@ -112,6 +112,12 @@ Implemented (M1, subject to the status above):
 - Matching lines, stubs, phasing lines and multiple sources.
 - Convergence and average gain tests.
 - Export to CSV, JSON, PNG, interactive 3D HTML and `.nec`.
+- Comparison of simulation runs, of the same antenna or of different ones: `Keep results for comparison`
+  (`Simulate` menu), then the `Compare` view (table, CSV export), with the kept runs overlaid on `Pattern` (at the
+  frequency shown) and on the `SWR` chart. Kept runs are not saved: they last until the program is closed.
+- Printable report (`File > Export report`), PDF or a single HTML file: drawings, points, cut list, components,
+  materials, simulation results, warnings and the comparison. It carries no coordinates and no map; point
+  positions are relative to the station.
 
 Graphical application (M2):
 
@@ -147,7 +153,7 @@ Planned or missing:
 
 - Railings; dragging the cut planes in 3D (use the sliders); a pictorial template library (templates
   are chosen from a list); a single table view of the whole antenna (one object at a time).
-- Advisor (M4), packaging (M5).
+- Installers (`.exe`, AppImage): the program is distributed as a Python package (M5).
 - Editing single points of the elevation data (replace the file instead); soil type from land cover.
 - 450 ohm ladder line: no published loss data was found, so use a `custom` cable.
 - Stubs and lines are ideal and lossless; the network feeding extra sources is not modelled.
@@ -170,9 +176,12 @@ To install a released version, download the `.whl` from the GitHub releases page
   directory, BowSim adds the sibling `lib` directory to the loader path by itself.
 
 **Windows:** `run.bat` starts the program (`uv sync` first). Everything BowSim needs, solver included, comes from
-PyPI as binary wheels for Windows (PyNEC 2.4.1 has one for 64-bit Windows). **This has not been tried on Windows
-by the author**: the code avoids Linux-only paths and commands, the data folder is chosen with `platformdirs`
-(`%LOCALAPPDATA%\\bowsim`), but please report what breaks.
+PyPI as binary wheels for Windows (PyNEC 2.4.1 has one for 64-bit Windows). The author has run it on Windows; the
+automated tests run on Linux only. The data folder is chosen with `platformdirs` (`%LOCALAPPDATA%\\bowsim`).
+
+**Menu entry and icon (Linux):** `bowsim-gui --install-launcher` (or `uv run bowsim-gui --install-launcher` from
+the sources) adds BowSim to the applications menu of your user. GNOME on Wayland takes the icon of the window from
+this entry. Run it again if you move the program. On Windows, make a shortcut to `bowsim-gui.exe` or `run.bat`.
 
 ```sh
 uv sync
@@ -325,7 +334,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run on Python 3.12 with PyNEC 2.4.1: 509 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 661 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |

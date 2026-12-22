@@ -42,6 +42,8 @@ class Canvas(QWidget):
         self.hover: np.ndarray | None = None
         self.drag = None  # (ref, vertex index, preview position, anchor id)
         self.pan_from = None
+        self.colours: theme.Colours | None = None  # None follows the theme
+        self.show_map = True
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(250, 180)
@@ -90,11 +92,14 @@ class Canvas(QWidget):
             return [points[0], top[0]]
         return points + points[:1] if item.closed else points
 
+    def _colours(self) -> theme.Colours:
+        return self.colours or theme.colours()
+
     # --- painting --------------------------------------------------------
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        colours = theme.colours()
+        colours = self._colours()
         painter.fillRect(self.rect(), QColor(colours.plan_background))
         self._map(painter)
         self._grid(painter)
@@ -157,13 +162,14 @@ class Canvas(QWidget):
             if selected or house or not _imported(item):  # hundreds of imported names would hide the map
                 self._label(painter, item, mechanics, selected)
         self._preview(painter)
-        painter.setPen(QColor(theme.colours().text))
+        painter.setPen(QColor(self._colours().text))
         _h, _v = AXES[self.projection]
         painter.drawText(8, 16, {"plan": "Plan (X East, Y North)", "front": "Front elevation (X East, Z up)",
                                  "side": "Side elevation (Y North, Z up)"}[self.projection])
 
     def _map(self, painter) -> None:
-        source, origin = self.window_.map_source(), self.doc.project.project_meta.origin_wgs84
+        source = self.window_.map_source() if self.show_map else None
+        origin = self.doc.project.project_meta.origin_wgs84
         if source is None or origin is None or self.projection != "plan":
             return
         half = np.array([self.width(), self.height()]) / 2 / self.scale
@@ -186,7 +192,7 @@ class Canvas(QWidget):
                 painter.setOpacity(0.85)
                 painter.drawImage(QRectF(self.to_screen((x[0], y[0], 0)), self.to_screen((x[1], y[1], 0))), image)
                 painter.setOpacity(1.0)
-        painter.setPen(QColor(theme.colours().text))
+        painter.setPen(QColor(self._colours().text))
         painter.drawText(self.rect().adjusted(0, 0, -6, -4), Qt.AlignmentFlag.AlignRight
                          | Qt.AlignmentFlag.AlignBottom, tiles.CREDIT)
 
@@ -202,11 +208,11 @@ class Canvas(QWidget):
             text = item.label
         if text:
             where = self.to_screen(np.mean(item.points, axis=0))
-            painter.setPen(QColor(theme.colours().text))
+            painter.setPen(QColor(self._colours().text))
             painter.drawText(where + QPointF(8, -6), text)
 
     def _grid(self, painter) -> None:
-        step, colours = self.window_.grid_step(), theme.colours()
+        step, colours = self.window_.grid_step(), self._colours()
         while step * self.scale < 14:
             step *= 5
         for axis, size in ((0, self.width()), (1, self.height())):
@@ -397,8 +403,9 @@ class Canvas(QWidget):
         self.centre += before[[h, v]] - after[[h, v]]
         self.update()
 
-    def fit(self) -> None:
-        items = self.visible_items()
+    def fit(self, skip: tuple[str, ...] = ()) -> None:
+        """Frame the drawing; ``skip`` names kinds of object that do not count, however large they are."""
+        items = [i for i in self.visible_items() if i.ref[0] not in skip]
         own = [i for i in items if not _imported(i)] or items  # frame the station, not the whole import
         points = [p for i in own for p in self.outline(i)]
         if points:

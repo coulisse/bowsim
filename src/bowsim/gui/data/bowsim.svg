@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>BowSim</title>
+  <rect width="256" height="256" rx="48" fill="#0d3b66"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M82 92 A60 60 0 0 1 174 92" stroke="#6ec6ff" stroke-width="11"/>
+    <path d="M56 72 A94 94 0 0 1 200 72" stroke="#6ec6ff" stroke-width="11" opacity="0.6"/>
+    <path d="M24 122 Q76 160 128 134 Q180 160 232 122" stroke="#ffb703" stroke-width="12"/>
+    <path d="M128 134 V212" stroke="#ffffff" stroke-width="12"/>
+    <path d="M78 214 H178" stroke="#8ecf7a" stroke-width="14"/>
+  </g>
+  <circle cx="128" cy="134" r="15" fill="#ff5252"/>
+</svg>

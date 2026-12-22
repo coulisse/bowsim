@@ -326,7 +326,7 @@ class PatternChart(Chart):
         for widget in (self.elevation_label, self.elevation, self.azimuth_label, self.azimuth, self.reference,
                        self.difference):
             controls.addWidget(widget)
-        pin = QPushButton("Pin for comparison")
+        pin = QPushButton("Keep for comparison")
         pin.clicked.connect(window.pin_results)
         controls.addWidget(pin)
         self.layout_.insertLayout(1, controls)
@@ -354,16 +354,18 @@ class PatternChart(Chart):
 
     def available(self) -> list[tuple[str, object]]:
         out = [(f"{r.f_mhz:g} MHz", r) for r in self.window_.results]
-        return out + [(f"pinned: {name} {r.f_mhz:g} MHz", r) for name, r in self.window_.pinned]
+        return out + [(f"kept: {name} {r.f_mhz:g} MHz", r) for name, r in self.window_.pinned]
 
     def refresh(self) -> None:
         current = self.window_.current_result()
         self.series.blockSignals(True)
         self.series.clear()
-        for name, result in self.available():
+        for index, (name, result) in enumerate(self.available()):
             item = QListWidgetItem(name)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if result is current else Qt.CheckState.Unchecked)
+            # A kept run of the same frequency is compared without asking, unless it is the current run itself.
+            same = current is not None and result.f_mhz == current.f_mhz and all(result is not r for r in self.window_.results)
+            item.setCheckState(Qt.CheckState.Checked if same or (result is current and index < len(self.window_.results)) else Qt.CheckState.Unchecked)
             self.series.addItem(item)
         self.series.blockSignals(False)
         self.draw()
@@ -606,6 +608,14 @@ class LineChart(Chart):
         feed, radio = [r.full.swr_feed for r in results], [r.full.swr_shack for r in results]
         axis.plot(f, feed, "o-", label="at the feedpoint (after transformer)")
         axis.plot(f, radio, "s-", label="at the radio end of the line")
+        kept: dict[str, list] = {}
+        for name, r in self.window_.pinned:
+            if all(r is not current for current in results):
+                kept.setdefault(name, []).append(r)
+        for name, run in kept.items():
+            run = sorted(run, key=lambda r: r.f_mhz)
+            axis.plot([r.f_mhz for r in run], [r.full.swr_feed for r in run], "x--",
+                      label=f"kept: {name}, at the feedpoint")
         axis.set_xlabel("MHz")
         axis.set_ylabel("SWR")
         axis.set_yscale("log")

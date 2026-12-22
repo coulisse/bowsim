@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -41,17 +41,19 @@ from bowsim.core_em.engine import PYNEC, EngineError, NecEngine, make_engine
 from bowsim.core_em.export import export_all
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_project
-from bowsim.gui import dialogs, environment, icons, theme, tiles
+from bowsim.gui import dialogs, environment, icons, launcher, theme, tiles
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
 from bowsim.gui.canvas import COLOURS, Canvas
+from bowsim.gui.compare import CompareView, run_label
 from bowsim.gui.document import LAYERS, Document
 from bowsim.gui.forms import ModelForm, ground_picker
 from bowsim.gui.licenses import LicenseDialog
 from bowsim.gui.mappicker import PositionPicker
 from bowsim.gui.palette import ToolPalette
 from bowsim.gui.plots import LineChart, PatternChart
+from bowsim.gui.report import write_report
 from bowsim.gui.tiles import TileSource
 from bowsim.gui.unitspin import LengthSpin, choose_unit
 from bowsim.gui.view3d import View3D
@@ -164,6 +166,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.patterns = PatternChart(self)
         self.charts = {k: LineChart(self, k) for k in ("swr", "rx", "losses", "currents", "terrain", "world")}
         self.report = QListWidget()
+        self.comparison = CompareView(self)
         self.problems = QListWidget()
         self.stale = QLabel("The model changed after this simulation: the results are STALE.")
         self.stale.setStyleSheet("background:#ffcc80; color:black; padding:4px; font-weight:bold")
@@ -183,6 +186,7 @@ class MainWindow(Workspaces, QMainWindow):
                                     ("losses", "Losses", self.charts["losses"]),
                                     ("currents", "Currents", self.charts["currents"]),
                                     ("summary", "Summary", self.summary),
+                                    ("compare", "Compare", self.comparison),
                                     ("assumptions", "Assumptions", self.report),
                                     ("checks", "Checks", self.problems)):
             self.area.add(name, title, widget, "results")
@@ -238,6 +242,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.doc.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.doc.changed.connect(self.update_environment_status)
         self.patterns.angles_changed.connect(self.view3d.refresh)
+        self.patterns.angles_changed.connect(self.comparison.refresh)
         self.patterns.angles_changed.connect(self.charts["terrain"].refresh)
         self.patterns.angles_changed.connect(self.charts["world"].refresh)
         self._changed()
@@ -275,6 +280,7 @@ class MainWindow(Workspaces, QMainWindow):
         antenna_files.append(self._action(file, "Import antenna (.nec)…", self.import_nec))
         antenna_files.append(self._action(file, "Export antenna (.nec)…", self.export_nec))
         antenna_files.append(self._action(file, "Export simulation results (CSV, JSON, PNG, HTML)…", self.export_results))
+        antenna_files.append(self._action(file, "Export report (PDF, HTML)…", self.export_report))
         file.addSeparator()
         self.recent_menu = file.addMenu("Open recent antenna")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
@@ -331,6 +337,9 @@ class MainWindow(Workspaces, QMainWindow):
         self.simulate_action = self._action(run, "Simulate…", self.simulate_dialog, "F5")
         self.antenna_only_actions.append(self.simulate_action)
         self._action(run, "Cancel", self.cancel_simulation)
+        run.addSeparator()
+        self._action(run, "Keep results for comparison", self.pin_results)
+        self._action(run, "Clear comparison", self.clear_pinned)
 
         # Draw: the same tools as the palette, in groups.
         draw = menu.addMenu("&Draw")
@@ -1173,10 +1182,33 @@ class MainWindow(Workspaces, QMainWindow):
         return self.results[index] if 0 <= index < len(self.results) else None
 
     def pin_results(self) -> None:
-        r = self.current_result()
-        if r:
-            self.pinned.append((self.doc.project.antenna.family, r))
-            self.patterns.refresh()
+        """Keep the whole run, to compare it with later ones and with other antennas."""
+        if not self.results:
+            self.doc.message.emit("Run a simulation first")
+            return
+        name = Path(self.doc.path).stem if self.doc.path else self.doc.project.project_meta.name
+        label = run_label([n for n, _ in self.pinned], name)
+        self.pinned += [(label, r) for r in self.results]
+        self.doc.message.emit(f"Kept for comparison: {label}")
+        self.show_results()
+
+    def clear_pinned(self) -> None:
+        self.pinned = []
+        self.show_results()
+
+    def export_report(self) -> None:
+        path, chosen = QFileDialog.getSaveFileName(self, "Export report", "report.pdf",
+                                                   "PDF (*.pdf);;Web page (*.html)")
+        if not path:
+            return
+        if not Path(path).suffix:
+            path += ".html" if "html" in chosen else ".pdf"
+        try:
+            write_report(self, path)
+        except OSError as error:
+            QMessageBox.warning(self, "Export report", str(error))
+            return
+        self.doc.message.emit(f"Report written to {path}")
 
     def cut_angles(self) -> tuple[float, float]:
         patterns = getattr(self, "patterns", None)
@@ -1189,11 +1221,12 @@ class MainWindow(Workspaces, QMainWindow):
 
     def show_results(self) -> None:
         for name in self.area.names("results"):
-            self.area.set_enabled(name, bool(self.results) or name == "checks")
+            self.area.set_enabled(name, bool(self.results) or name == "checks" or (name == "compare" and bool(self.pinned)))
         self._views_changed()
         self.stale.setVisible(bool(self.results) and self.result_revision != self.doc.revision)
         self._summary()
         self.patterns.refresh()
+        self.comparison.refresh()
         for chart in self.charts.values():
             chart.refresh()
         self.report.clear()
@@ -1419,7 +1452,18 @@ def _distance(point: np.ndarray, path) -> float:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--install-launcher"]:
+        try:
+            print(f"Added to the applications menu: {launcher.install_launcher()}")
+        except OSError as error:
+            print(f"bowsim-gui: {error}", file=sys.stderr)
+            return 1
+        return 0
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName(launcher.NAME)
+    app.setApplicationDisplayName("BowSim")
+    app.setDesktopFileName(launcher.NAME)
+    app.setWindowIcon(QIcon(str(launcher.icon_path())))
     window = MainWindow()
     if len(sys.argv) > 1:
         window.open(sys.argv[1])
