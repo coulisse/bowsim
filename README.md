@@ -188,7 +188,7 @@ position is under `Station > Position on the map…`. `Settings > NEC-2 solver�
 - **One large working area.** The bar above it chooses the view: `Plan / map`, `3D`, `Front`, `Side`, and, once
   there are results, `Pattern`, `Terrain`, `SWR`, `R/X`, `Losses`, `Currents`, `Summary`, `Assumptions` and
   `Checks` (Ctrl+1 to Ctrl+9 also work). On the result charts the wheel zooms around the pointer and a left drag
-  moves the drawing (`Fit` restores it). `Two views` (Ctrl+\) shows a second view next to the first, for
+  moves the drawing (`Fit` restores it); the `Terrain` view stacks its charts with a scroll bar. `Two views` (Ctrl+\) shows a second view next to the first, for
   example the plan and the pattern; a view that is already shown in the other pane swaps places.
 - **3D view**: the left button turns the view, the right one moves it, the wheel zooms (`Left button turns` swaps
   the two); the view turns about the station and the horizon stays level. The `◀ ▶ ▲ ▼` buttons (or the arrow keys) turn and tilt in steps, `+` and `-`

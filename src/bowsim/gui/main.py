@@ -41,7 +41,7 @@ from bowsim.core_em.engine import PYNEC, EngineError, NecEngine, make_engine
 from bowsim.core_em.export import export_all
 from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_project
-from bowsim.gui import dialogs, environment, theme, tiles
+from bowsim.gui import dialogs, environment, icons, theme, tiles
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
@@ -354,7 +354,9 @@ class MainWindow(Workspaces, QMainWindow):
                 actions.append(action)
             palette_groups.append((title, actions))
         self.tool_actions["select"].setChecked(True)
-        self.palette = ToolPalette(palette_groups, {self.tool_actions[t]: COLOURS[k] for t, k in TOOL_KIND.items()})
+        for tool, action in self.tool_actions.items():  # in the colour the object takes when selected
+            action.setIcon(icons.icon(tool, COLOURS[TOOL_KIND[tool]] if tool in TOOL_KIND else None))
+        self.palette = ToolPalette(palette_groups)
         dock = QDockWidget("Tools", self)
         dock.setObjectName("tools")
         dock.setWidget(self.palette)
@@ -414,7 +416,13 @@ class MainWindow(Workspaces, QMainWindow):
         bar.addAction(self.simulate_action)
         bar.addSeparator()
         bar.addAction(fit_action)
-        for action in (self.station_action, self.antenna_action):
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        for key, action in (("open", open_action), ("save", save_action), ("undo", self.undo_action),
+                            ("redo", self.redo_action), ("find", self.find_action),
+                            ("simulate", self.simulate_action), ("fit", fit_action)):
+            action.setIcon(icons.icon(key))
+        for key, action in (("station", self.station_action), ("antenna", self.antenna_action)):
+            action.setIcon(icons.icon(key, colour_on="white"))
             bar.widgetForAction(action).setStyleSheet(
                 "QToolButton { padding:4px 12px; } QToolButton:checked { background:#1565c0; color:white; "
                 "font-weight:bold; }")

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -36,6 +37,7 @@ matplotlib.rcParams.update(PLAIN_NUMBERS)
 WORLD_COLOURS = ("#f2f2f2", "#dcd6ee", "#c3c4f0", "#a6c8f5", "#8edcf0", "#8fe6c4", "#b4ea8a", "#e9f06e", "#ffd452",
                  "#ffa647", "#ff7468")
 WORLD_STEP_DB = 3.0
+TERRAIN_HEIGHTS = (520, 300, 300)  # pixels: relief map, section, skyline
 
 
 def plain_log_axis(axis) -> None:
@@ -149,6 +151,8 @@ class ChartFrame(QWidget):
     ZOOM_RANGE = (0.5, 4.0)
     MINIMUM_HEIGHT = 320
 
+    moved = Signal()  # the drawing was resized or moved
+
     def __init__(self, canvas: QWidget) -> None:
         super().__init__()
         self.canvas = canvas
@@ -156,14 +160,30 @@ class ChartFrame(QWidget):
         canvas.installEventFilter(self)
         self.setMinimumHeight(self.MINIMUM_HEIGHT)
         self.zoom = 1.0
+        self.content_height = 0
         self._drag: QPoint | None = None
+
+    def base_height(self) -> int:
+        """Height of the drawing before zooming: the frame, or more for charts stacked one below the other."""
+        return max(self.height(), self.content_height)
+
+    def set_content_height(self, height: int) -> None:
+        if height != self.content_height:
+            self.content_height = height
+            self.fit()
+
+    def scroll_to(self, y: int) -> None:
+        if y != -self.canvas.y():
+            self.canvas.move(self.canvas.x(), -y)
+            self.moved.emit()
 
     def sizeHint(self) -> QSize:
         return QSize(640, 480)
 
     def fit(self) -> None:
         self.zoom = 1.0
-        self.canvas.setGeometry(self.rect())
+        self.canvas.setGeometry(0, 0, self.width(), self.base_height())
+        self.moved.emit()
 
     def zoom_by(self, factor: float, anchor: QPoint | None = None) -> None:
         """Scale the drawing keeping ``anchor`` (frame coordinates, default the centre) where it is."""
@@ -171,7 +191,7 @@ class ChartFrame(QWidget):
         zoom = min(max(self.zoom * factor, low), high)
         anchor = self.rect().center() if anchor is None else anchor
         old = self.canvas.geometry()
-        width, height = round(self.width() * zoom), round(self.height() * zoom)
+        width, height = round(self.width() * zoom), round(self.base_height() * zoom)
         x = anchor.x() - (anchor.x() - old.x()) * width / max(old.width(), 1)
         y = anchor.y() - (anchor.y() - old.y()) * height / max(old.height(), 1)
         self.zoom = zoom
@@ -182,10 +202,13 @@ class ChartFrame(QWidget):
         keep = 60  # pixels of the drawing that stay in sight, so that it cannot be lost
         self.canvas.move(min(max(x, keep - self.canvas.width()), self.width() - keep),
                          min(max(y, keep - self.canvas.height()), self.height() - keep))
+        self.moved.emit()
 
     def resizeEvent(self, event) -> None:
-        if self.zoom == 1.0 and self.canvas.pos() == QPoint(0, 0):
-            self.canvas.resize(self.size())
+        if self.zoom == 1.0 and self.canvas.x() == 0:
+            self.canvas.resize(self.width(), self.base_height())
+            self.canvas.move(0, max(self.canvas.y(), self.height() - self.canvas.height()))
+        self.moved.emit()
         super().resizeEvent(event)
 
     def eventFilter(self, watched, event) -> bool:
@@ -221,7 +244,15 @@ class Chart(QWidget):
         self.figure = Figure(layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.frame = ChartFrame(self.canvas)
-        self.layout_.addWidget(self.frame, 1)
+        self.scrollbar = QScrollBar(Qt.Orientation.Vertical)
+        self.scrollbar.setSingleStep(40)
+        self.scrollbar.hide()
+        self.scrollbar.valueChanged.connect(self.frame.scroll_to)
+        self.frame.moved.connect(self._sync_scrollbar)
+        row = QHBoxLayout()
+        row.addWidget(self.frame, 1)
+        row.addWidget(self.scrollbar)
+        self.layout_.addLayout(row, 1)
         self.rows: list[list] = []  # data of the last drawing, for CSV export
         for text, tip, slot in (("Export PNG/SVG…", "Save the chart as an image", self.export_image),
                                 ("Export CSV…", "Save the plotted data", self.export_csv)):
@@ -238,6 +269,15 @@ class Chart(QWidget):
             button.setMaximumWidth(40)
             button.clicked.connect(lambda _=False, f=slot: f())
             self.bar.addWidget(button)
+
+    def _sync_scrollbar(self) -> None:
+        hidden = max(self.frame.canvas.height() - self.frame.height(), 0)
+        self.scrollbar.blockSignals(True)
+        self.scrollbar.setRange(0, hidden)
+        self.scrollbar.setPageStep(self.frame.height())
+        self.scrollbar.setValue(-self.frame.canvas.y())
+        self.scrollbar.blockSignals(False)
+        self.scrollbar.setVisible(hidden > 0)
 
     @property
     def zoom(self) -> float:
@@ -464,6 +504,8 @@ class LineChart(Chart):
         self.figure.clear()
         results = self.window_.results
         self.rows = []
+        if not results or self.kind != "terrain":
+            self.frame.set_content_height(0)
         if results and self.kind == "terrain":
             self._terrain(results)
         elif results and self.kind == "world":
@@ -511,6 +553,7 @@ class LineChart(Chart):
         current = self.window_.current_result()
         profiles = current.full.terrain_profiles
         if not profiles:
+            self.frame.set_content_height(0)
             axis = self.figure.add_subplot()
             axis.axis("off")
             axis.text(0.5, 0.5, terrain_status(self.window_, current.full), ha="center", va="center", wrap=True,
@@ -522,9 +565,11 @@ class LineChart(Chart):
         dem = self.window_.dem()
         edits = self.window_.doc.project.environment.terrain_edits
         mapped = dem is not None or bool(edits)
-        # Relief map on the left (when there is one), section above the skyline on the right.
-        grid = self.figure.add_gridspec(2, 2 if mapped else 1)
-        section, skyline = self.figure.add_subplot(grid[0, -1]), self.figure.add_subplot(grid[1, -1])
+        # One below the other, at a readable height: relief map (when there is one), section, skyline.
+        self.frame.set_content_height(sum(TERRAIN_HEIGHTS if mapped else TERRAIN_HEIGHTS[1:]))
+        ratios = TERRAIN_HEIGHTS if mapped else TERRAIN_HEIGHTS[1:]
+        grid = self.figure.add_gridspec(len(ratios), 1, height_ratios=ratios)
+        section, skyline = self.figure.add_subplot(grid[-2, 0]), self.figure.add_subplot(grid[-1, 0])
         height = antenna_height(current.full)
         key, _ = draw_section(section, profiles, azimuth, base, height)
         azimuths, angles = draw_skyline(skyline, profiles, key, height)
@@ -535,7 +580,7 @@ class LineChart(Chart):
         if not mapped:
             return
         radius = max(p[0][-1] for p in profiles.values())
-        axis = self.figure.add_subplot(grid[:, 0])
+        axis = self.figure.add_subplot(grid[0, 0])
         x = np.linspace(-radius, radius, 181)
         xx, yy = np.meshgrid(x, x)
         covered = np.isfinite(dem.altitude(xx.ravel(), yy.ravel())).reshape(xx.shape) if dem else True
@@ -552,7 +597,7 @@ class LineChart(Chart):
         axis.set_aspect("equal")
         axis.set_xlabel("East (km)", fontsize=8)
         axis.set_ylabel("North (km)", fontsize=8)
-        axis.set_title("Relief around the station as the simulation sees it (flat within 60 m of the station)",
+        axis.set_title("Relief around the station as the simulation sees it\n(flat within 60 m of the station)",
                        fontsize=9)
         axis.tick_params(labelsize=8)
 

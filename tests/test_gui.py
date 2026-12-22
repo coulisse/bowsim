@@ -9,11 +9,11 @@ if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
     pytest.skip("GUI tests need a display (xvfb-run)", allow_module_level=True)
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QComboBox, QInputDialog, QLabel, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QLabel, QMessageBox
 
 from bowsim.gui.document import Document
 from bowsim.gui.main import MainWindow
-from bowsim.gui.plots import beamwidth
+from bowsim.gui.plots import TERRAIN_HEIGHTS, beamwidth
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -653,4 +653,29 @@ def test_terrain_charts_live_in_the_terrain_view_only(window, monkeypatch):
     window.charts["terrain"].refresh()
     titles = [a.get_title() for a in window.charts["terrain"].figure.axes]
     assert any("horizon" in title for title in titles) and any(title.startswith("Relief") for title in titles)
+    chart = window.charts["terrain"]
+    window.show()
+    window.area.show_view("terrain")
+    QApplication.processEvents()
+    boxes = [a.get_position() for a in chart.figure.axes if a.get_title()]
+    assert len({round(b.x0 + b.width / 2, 1) for b in boxes}) <= 2  # stacked, not side by side
+    assert chart.canvas.height() >= sum(TERRAIN_HEIGHTS[1:])
+    if chart.canvas.height() > chart.frame.height():
+        assert chart.scrollbar.isVisible()
+        chart.scrollbar.setValue(chart.scrollbar.maximum())
+        assert chart.canvas.y() == -chart.scrollbar.maximum()
     window.results = []
+    chart.refresh()
+    assert chart.canvas.geometry() == chart.frame.rect() and not chart.scrollbar.isVisible()
+    window.results = []
+
+
+def test_toolbar_and_tools_have_icons(window):
+    from bowsim.gui import icons
+
+    actions = [a for a in window.main_bar.actions() if a.text() and not a.isSeparator()]
+    assert actions and all(not a.icon().isNull() for a in actions if a.isEnabled() or a.text())
+    assert all(not a.icon().isNull() for a in window.tool_actions.values())
+    assert set(window.tool_actions) <= set(icons.NAMES)
+    for key in icons.NAMES:  # every name exists in the icon font
+        assert not icons.icon(key).pixmap(16, 16).isNull()

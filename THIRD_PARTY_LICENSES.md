@@ -26,6 +26,7 @@ Checked against the installed package metadata of `uv.lock`. BowSim is released 
 | narwhals | 2.31.0 | MIT |
 | PySide6-Essentials, shiboken6 (Qt for Python) | 6.12.1 | LGPL-3.0-only (also offered as GPL); see below |
 | vtk | 9.7.2 | BSD-3-Clause |
+| QtAwesome (bundles Material Design Icons, Apache-2.0) | 1.4.2 | MIT |
 | pyvista, pyvista-validation, pyvistaqt | 0.49.3, 0.2.2, 0.14.2 | MIT |
 | qtpy, scooby, platformdirs | 2.4.3, 0.12.1, 4.15.1 | MIT |
 | pooch, idna | 1.9.0, 3.22 | BSD-3-Clause |

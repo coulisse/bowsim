@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed (icons, terrain)
+- Icons on the toolbar and on the drawing tools (QtAwesome, Material Design Icons); tool icons keep the colour of
+  the object they create.
+- Terrain view: relief map, section and skyline one below the other, with a scroll bar.
+
 ### Changed (menus and views)
 - Menus say whether they act on the antenna or the station (`Open antenna…`, `Save antenna`, `Open station…`,
   `Save station`; Ctrl+S is labelled with what it saves). New `Station > Change station of this antenna…`.

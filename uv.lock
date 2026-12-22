@@ -56,6 +56,7 @@ dependencies = [
     { name = "pyside6-essentials" },
     { name = "pyvista" },
     { name = "pyvistaqt" },
+    { name = "qtawesome" },
     { name = "rasterio" },
     { name = "requests" },
     { name = "scikit-rf" },
@@ -80,6 +81,7 @@ requires-dist = [
     { name = "pyside6-essentials", specifier = ">=6.12.1" },
     { name = "pyvista", specifier = ">=0.49.3" },
     { name = "pyvistaqt", specifier = ">=0.14.2" },
+    { name = "qtawesome", specifier = ">=1.4.2" },
     { name = "rasterio", specifier = ">=1.5.2" },
     { name = "requests", specifier = ">=2.34.2" },
     { name = "scikit-rf" },
@@ -1345,6 +1347,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/06/5a/2e8c6eb201ea482882c5644a30dfb295fd356d13645c2b8bcf5da12f5530/pyvistaqt-0.14.2.tar.gz", hash = "sha256:2dc6ed23a6f65dbe79c668b1e94810d942f73400e76f1ad9adbf1cf1aa341bfa", size = 608951, upload-time = "2026-12-16T17:53:27.283Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e7/b6/af912fb85b37a9454cd51f1a763d652f9eef849a7aa787e4679a10518ec7/pyvistaqt-0.14.2-py3-none-any.whl", hash = "sha256:a034a348d2987ef61f45bd010ce645703c56d8833929fe4543256925b3160c2c", size = 147487, upload-time = "2026-12-16T17:53:25.709Z" },
+]
+
+[[package]]
+name = "qtawesome"
+version = "1.4.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "qtpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cf/bc/475c8df94de4f358bbf7703747c13b16ae3c0c4cda50d5243b99cb45e2a8/qtawesome-1.4.2.tar.gz", hash = "sha256:b2bf9351beb335095006892796f072ffd9755a2d7e5113dc71918dcd9ba4ef4a", size = 2614207, upload-time = "2026-04-10T18:49:46.037Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/25/b1/da1d826ccc9258674b26dd0abcbbb1c55cab06e7fbf2697518b67edc79fc/qtawesome-1.4.2-py3-none-any.whl", hash = "sha256:dbf08524428fa2df73918ce362153254cd44f089380576d84bfaad8f40eece45", size = 2593557, upload-time = "2026-04-10T18:49:44.219Z" },
 ]
 
 [[package]]

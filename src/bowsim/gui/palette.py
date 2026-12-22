@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QColor, QIcon, QPixmap
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QLabel, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 
 class ToolPalette(QScrollArea):
-    def __init__(self, groups: list[tuple[str, list[QAction]]], colours: dict[QAction, str] | None = None) -> None:
+    def __init__(self, groups: list[tuple[str, list[QAction]]]) -> None:
         super().__init__()
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -26,10 +26,6 @@ class ToolPalette(QScrollArea):
             for action in actions:
                 button = QToolButton()
                 button.setDefaultAction(action)
-                if colours and action in colours:  # the colour the object takes on when selected
-                    swatch = QPixmap(12, 12)
-                    swatch.fill(QColor(colours[action]))
-                    action.setIcon(QIcon(swatch))
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
                 button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 button.setStyleSheet("QToolButton { text-align:left; padding:3px 6px; } "

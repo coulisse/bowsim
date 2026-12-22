@@ -21,6 +21,7 @@ dependencies = [
     "requests>=2.34.2",
     "pynec>=2.4.1",
     "platformdirs>=4.15.1",
+    "qtawesome>=1.4.2",
 ]
 
 [project.scripts]
