@@ -11,6 +11,7 @@ if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QLabel, QMessageBox
 
+from bowsim.gui import items as scene
 from bowsim.gui.document import Document
 from bowsim.gui.main import MainWindow
 from bowsim.gui.plots import TERRAIN_HEIGHTS, beamwidth
@@ -701,3 +702,19 @@ def test_draw_an_antenna_from_nothing(qtbot, window):
     window.doc.select(*[("conductor", c.id) for c in window.doc.project.antenna.conductors])  # fed wire first
     window.delete_selection()
     assert not window.doc.project.antenna.conductors and not window.doc.project.antenna.feed.conductor_id
+
+
+@pytest.mark.parametrize("points, path", [
+    ([(0.4, 0.0, 8.0), (10.0, 0.0, 8.0)], [(0.0, 0.0, 1.0), (10.0, 0.0, 8.0)]),
+    ([(5.0, 0.0, 8.0), (10.0, 0.0, 8.0)], [(0.0, 0.0, 1.0), (5.0, 0.0, 8.0), (10.0, 0.0, 8.0)]),
+    ([(10.0, 0.0, 8.0), (0.0, 0.3, 8.0)], [(0.0, 0.0, 1.0), (10.0, 0.0, 8.0)]),
+])
+def test_cable_of_an_antenna_starts_at_the_shack_of_its_station(points, path):
+    doc = Document()
+    doc.project.project_meta.station_id = "0" * 32
+    doc.project.rf_station.shack_xyz = (0.0, 0.0, 1.0)
+
+    assert doc.edit(lambda p: scene.set_cable(p, points))
+
+    assert doc.project.rf_station.coax.path_xyz == path
+    assert doc.project.rf_station.shack_xyz == (0.0, 0.0, 1.0)

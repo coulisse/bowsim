@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
-from math import cos, radians, sin
+from math import cos, dist, radians, sin
 
 import numpy as np
 
@@ -453,7 +453,19 @@ def add_radial(project: Project, xyz) -> tuple:
     return ("radial", len(project.rf_station.ground_system.radials) - 1)
 
 
+SHACK_SNAP_M = 1.0
+
+
 def set_cable(project: Project, points) -> tuple:
+    points = [tuple(p) for p in points]
+    if project.project_meta.station_id:
+        # The shack belongs to the station, so the cable has to start where it already is.
+        shack = project.rf_station.shack_xyz
+        first, last = (dist(p[:2], shack[:2]) for p in (points[0], points[-1]))
+        if first > SHACK_SNAP_M >= last:  # drawn from the antenna towards the shack
+            points.reverse()
+            first = last
+        points = [shack, *points[1 if first <= SHACK_SNAP_M else 0:]]
     old = project.rf_station.coax
     if old:
         old.path_xyz = [tuple(p) for p in points]

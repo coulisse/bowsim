@@ -5,6 +5,8 @@
 ### Fixed
 - The first wire drawn in a new antenna was rejected ("unknown conductor ''"). It now gets the feedpoint in its
   middle; the last wire of an antenna can also be deleted.
+- Drawing the cable route of an antenna linked to a station was rejected unless it started exactly on the shack.
+  The cable now starts at the station's shack, whichever end it is drawn from.
 
 ### Added (installers)
 - A `v*` tag now also builds a Windows setup program (PyInstaller, Inno Setup) and a Linux AppImage, each checked
