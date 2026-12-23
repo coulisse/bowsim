@@ -25,6 +25,7 @@ from pyvistaqt import QtInteractor
 from bowsim.gui import items as scene
 from bowsim.gui import theme, tiles
 from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE
+from bowsim.gui.drag3d import NodeDrag
 from bowsim.schema.footprint import balcony_outline, contains
 from bowsim.terrain_gis import earthworks, enu
 from bowsim.terrain_gis.dem import Dem
@@ -312,6 +313,7 @@ class View3D(QWidget):
         layout.addWidget(strip)
         self.plotter = QtInteractor(self)
         layout.addWidget(self.plotter, 1)
+        self.node_drag = NodeDrag(self)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color:palette(window-text); padding:2px")
@@ -354,7 +356,8 @@ class View3D(QWidget):
                                                    shift_right=left)
         turn, move = ("Left drag", "Right drag") if left == "rotate" else ("Right drag", "Left drag")
         self.hint.setText(f"{turn}: turn · {move} or Shift + {turn.lower()}: pan (move) · Wheel: zoom · "
-                          "Turns about the station · Double click: edit a building, or centre here")
+                          "Turns about the station · Drag a node to move it (Shift: height) · "
+                          "Double click: edit a building, or centre here")
         self.plotter.setToolTip(self.hint.text())
 
     def _remember_camera(self) -> None:

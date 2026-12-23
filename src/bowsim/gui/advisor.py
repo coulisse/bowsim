@@ -397,7 +397,7 @@ class AdvisorDialog(QDialog):
         if not (self.outcome and self.outcome.candidates):
             return 0
         if folder is None:
-            start = paths.antennas_directory(environment.data_directory())
+            start = paths.antennas_directory(environment.documents_directory())
             start.mkdir(parents=True, exist_ok=True)
             folder = QFileDialog.getExistingDirectory(self, "Save all antennas in", str(start))
         if not folder:
@@ -409,7 +409,7 @@ class AdvisorDialog(QDialog):
                 project = with_antenna(self.project, c.antenna, c.coax)
                 project.project_meta.name = f"{FAMILIES[c.family]} {number}"
                 stem = Path(folder) / f"{number:02d}_{c.family}"
-                (for_saving(project) if linked else project).save(f"{stem}.json")
+                (for_saving(project) if linked else project).save(f"{stem}{paths.ANTENNA_SUFFIX}")
                 stem.with_suffix(".txt").write_text(build_sheet(self.project, c) + "\n", encoding="utf-8")
         except OSError as error:
             QMessageBox.warning(self, "Save all antennas", str(error))

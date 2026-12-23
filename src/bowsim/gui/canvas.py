@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QMenu, QWidget
 
 from bowsim import units
 from bowsim.gui import items as scene
@@ -292,17 +292,22 @@ class Canvas(QWidget):
                 q = self.to_screen(p)
                 d = float(np.hypot(q.x() - pos.x(), q.y() - pos.y()))
                 if d < PIXELS / 2:
-                    edges.append((d, len(edges), p))
+                    edges.append((d, len(edges), p, item.ref[0]))
         if vertices:
             _, _, _, p, ref = min(vertices, key=lambda x: x[:3])
             if ref[0] == "anchor":
                 return p.copy(), ref[1]
+            if self.window_.tool == "wire" and ref[0] in ("node", "conductor"):
+                return p.copy(), None  # a new wire attaches in space, not only in this projection
             out = free.copy()
             out[[h, v]] = p[[h, v]]
             return out, None
         if edges:
+            p, kind = min(edges, key=lambda x: x[:2])[2:]
+            if self.window_.tool == "wire" and kind == "conductor":
+                return p.copy(), None
             out = free.copy()
-            out[[h, v]] = min(edges, key=lambda x: x[:2])[2][[h, v]]
+            out[[h, v]] = p[[h, v]]
             return out, None
         step = self.window_.grid_step()
         out = free.copy()
@@ -352,14 +357,24 @@ class Canvas(QWidget):
         self.cursor_moved.emit(f"{'XYZ'[h]} = {units.fmt(self.hover[h], 4)}   {'XYZ'[v]} = {units.fmt(self.hover[v], 4)}")
         self.update()
 
-    def mouseReleaseEvent(self, _event) -> None:
+    def mouseReleaseEvent(self, event) -> None:
         self.pan_from = None
         if self.drag:
             ref, index, point, anchor, _, moved = self.drag
             self.drag = None
-            if moved:
+            if moved and ref[0] == "node":
+                self.window_.drop_node(ref[1], point, anchor, lambda p: self._pixel(p), self._cursor(event))
+            elif moved:
                 self.doc.edit(lambda p: scene.set_vertex(p, ref, index, point, anchor))
         self.update()
+
+    def _pixel(self, point) -> np.ndarray:
+        q = self.to_screen(point)
+        return np.array([q.x(), q.y()])
+
+    @staticmethod
+    def _cursor(event) -> np.ndarray:
+        return np.array([event.position().x(), event.position().y()])
 
     def mouseDoubleClickEvent(self, event) -> None:
         if self.window_.tool == "select":
@@ -374,7 +389,12 @@ class Canvas(QWidget):
         if self.window_.tool != "select":
             return
         item = self.pick(QPointF(event.pos()))[0]
-        if item is not None and item.ref[0] == "building":
+        if item is not None and item.ref[0] == "node":
+            self.doc.select(item.ref)
+            menu = QMenu(self)
+            menu.addAction(self.window_.detach_action)
+            menu.exec(event.globalPos())
+        elif item is not None and item.ref[0] == "building":
             self.doc.select(item.ref)
             self.window_.building_menu(item.ref[1]).exec(event.globalPos())
 

@@ -406,15 +406,141 @@ def add_box(project: Project, corner_a, corner_b, z_low: float, z_high: float) -
     return ("box", name)
 
 
+JOIN_TOL_M = 0.01
+
+
+def _nearest_along(point: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """(fraction along a-b, distance) of the point of the segment nearest to ``point``."""
+    d = b - a
+    t = float(np.clip((point - a) @ d / max(d @ d, 1e-12), 0.0, 1.0))
+    return t, float(np.linalg.norm(a + t * d - point))
+
+
+def _split_sections(sections, t: float) -> tuple[list, list]:
+    first, second, start = [], [], 0.0
+    for s in sections:
+        end = start + s.fraction
+        if min(end, t) - start > 1e-9:
+            first.append(s.model_copy(update={"fraction": min((min(end, t) - start) / t, 1.0)}))
+        if end - max(start, t) > 1e-9:
+            second.append(s.model_copy(update={"fraction": min((end - max(start, t)) / (1 - t), 1.0)}))
+        start = end
+    return first, second
+
+
+def split_conductor(project: Project, conductor_id: str, t: float, node_id: str) -> str:
+    """Make ``node_id`` a junction at fraction ``t`` of a wire: the wire becomes two, what sits on it stays in place."""
+    antenna = project.antenna
+    wire = model_of(project, ("conductor", conductor_id))
+    name = next_id("w", [c.id for c in antenna.conductors])
+    first, second = _split_sections(wire.sections, t)
+    rest = wire.model_copy(deep=True, update={"id": name, "from_": node_id, "sections": second, "cut_length_m": None})
+    antenna.conductors.insert(antenna.conductors.index(wire) + 1, rest)
+    wire.to, wire.sections, wire.cut_length_m = node_id, first, None
+    taps = [antenna.feed, *antenna.lumped_loads, *(s.at for s in antenna.sources),
+            *(tap for line in antenna.lines for tap in (line.start, line.end) if tap)]
+    for tap in taps:
+        if tap.conductor_id != conductor_id:
+            continue
+        if tap.position_norm <= t:
+            tap.position_norm = round(min(tap.position_norm / t, 1.0), 4)
+        else:
+            tap.conductor_id, tap.position_norm = name, round(min((tap.position_norm - t) / (1 - t), 1.0), 4)
+    return name
+
+
+def join_nodes(project: Project, node_id: str, target_id: str) -> None:
+    """Attach the wires of ``node_id`` to ``target_id``: from then on they move together."""
+    antenna = project.antenna
+    if any({c.from_, c.to} == {node_id, target_id} for c in antenna.conductors):
+        raise ValueError("the two ends of a wire cannot be joined")
+    for c in antenna.conductors:
+        if c.from_ == node_id:
+            c.from_ = target_id
+        if c.to == node_id:
+            c.to = target_id
+    antenna.nodes = [n for n in antenna.nodes if n.id != node_id]
+
+
+def detach(project: Project, node_id: str) -> None:
+    """Give every wire of a junction an end of its own, moved a little along the wire so that they stay apart."""
+    antenna = project.antenna
+    wires = [c for c in antenna.conductors if node_id in (c.from_, c.to)]
+    if len(wires) < 2:
+        raise ValueError("only one wire ends here: there is nothing to detach")
+    wires.sort(key=lambda c: c.id != antenna.feed.conductor_id)  # the fed wire keeps the node
+    nodes = {n.id: n for n in antenna.nodes}
+    here = _p(*nodes[node_id].xyz)
+    for c in wires[1:]:
+        end = "from_" if c.from_ == node_id else "to"
+        away = _p(*nodes[c.to if end == "from_" else c.from_].xyz) - here
+        length = float(np.linalg.norm(away))
+        spot = here + away / length * min(0.5, length / 4)
+        node = Node(id=next_id("n", [n.id for n in antenna.nodes]), xyz=tuple(round(float(v), 3) for v in spot))
+        antenna.nodes.append(node)
+        setattr(c, end, node.id)
+
+
+def drop_target(project: Project, node_id: str, to_screen, cursor, pixels: float) -> tuple:
+    """What a node dropped at ``cursor`` (screen) joins: (node id, None), (None, (wire id, fraction)) or neither."""
+    antenna = project.antenna
+    attached = [c for c in antenna.conductors if node_id in (c.from_, c.to)]
+    own = {node_id, *(c.from_ for c in attached), *(c.to for c in attached)}
+    cursor = np.asarray(cursor, float)
+    nodes = {n.id: _p(*n.xyz) for n in antenna.nodes}
+    close = []
+    for other, xyz in nodes.items():
+        d = float(np.linalg.norm(to_screen(xyz) - cursor))
+        if other not in own and d < pixels:
+            close.append((round(d), float(np.linalg.norm(xyz - nodes[node_id])), other))
+    if close:
+        return min(close)[2], None
+    edges = []
+    for c in antenna.conductors:
+        if c in attached:
+            continue
+        a, b = to_screen(nodes[c.from_]), to_screen(nodes[c.to])
+        if np.linalg.norm(b - a) < pixels:  # seen end on: no point of it can be told apart
+            continue
+        t, d = _nearest_along(cursor, a, b)
+        if d < pixels / 2 and 0.02 < t < 0.98:
+            edges.append((d, c.id, t))
+    if edges:
+        _, wire, t = min(edges)
+        return None, (wire, t)
+    return None, None
+
+
+def drop_node(project: Project, node_id: str, xyz, anchor_id: str | None = None, node: str | None = None,
+              wire: tuple[str, float] | None = None) -> None:
+    """Move a node, or join it to the node or wire it was dropped on."""
+    if node:
+        join_nodes(project, node_id, node)
+    elif wire:
+        a, b = conductor_ends(project, wire[0])
+        set_vertex(project, ("node", node_id), 0, a + wire[1] * (b - a))
+        split_conductor(project, wire[0], wire[1], node_id)
+    else:
+        set_vertex(project, ("node", node_id), 0, np.asarray(xyz, float), anchor_id)
+
+
 def add_wire(project: Project, ends) -> tuple:
-    """``ends``: two (xyz, anchor id or None). Existing nodes at the same place are reused."""
+    """``ends``: two (xyz, anchor id or None). Existing nodes at the same place are reused, and an end on the middle
+    of a wire is joined to it."""
     antenna = project.antenna
     ids = []
     for xyz, anchor in ends:
         node = next((n for n in antenna.nodes if np.linalg.norm(np.subtract(n.xyz, xyz)) < 0.01), None)
         if node is None:
             node = Node(id=next_id("n", [n.id for n in antenna.nodes]), xyz=tuple(xyz), anchor_id=anchor)
-            antenna.nodes.append(node)
+            for c in antenna.conductors:
+                t, d = _nearest_along(np.asarray(xyz, float), *conductor_ends(project, c.id))
+                if d < JOIN_TOL_M and 0.001 < t < 0.999:
+                    antenna.nodes.append(node)
+                    split_conductor(project, c.id, t, node.id)
+                    break
+            else:
+                antenna.nodes.append(node)
         ids.append(node.id)
     name = next_id("w", [c.id for c in antenna.conductors])
     antenna.conductors.append(Conductor(id=name, **{"from": ids[0]}, to=ids[1], tension_n=40.0))

@@ -334,9 +334,9 @@ def test_every_antenna_of_the_table_can_be_saved_with_its_sheet(qtbot, tmp_path)
                               for f in ("dipole", "multitrap_dipole")], {})
     dialog._fill()
     assert dialog.save_all_button.isEnabled() and dialog.save_all(str(tmp_path)) == 2
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["01_dipole.json", "01_dipole.txt", "02_multitrap_dipole.json",
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["01_dipole.bwa", "01_dipole.txt", "02_multitrap_dipole.bwa",
                                                           "02_multitrap_dipole.txt"]
-    saved = load_project(tmp_path / "02_multitrap_dipole.json")
+    saved = load_project(tmp_path / "02_multitrap_dipole.bwa")
     assert saved.antenna.family == "multitrap_dipole" and saved.project_meta.name == "Multi-trap dipole 2"
     assert "Wires" in (tmp_path / "01_dipole.txt").read_text()
     window.doc.saved_revision = window.doc.revision

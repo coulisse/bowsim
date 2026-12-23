@@ -17,7 +17,7 @@ from bowsim.core_em.mesher import mesh
 from bowsim.core_em.validator import check_project
 from bowsim.schema.catalogues import BANDS, band_frequencies
 from bowsim.schema.models import Project, ProjectMeta
-from bowsim.schema.station import Library, load_antenna
+from bowsim.schema.station import Library, adopt_old_files, load_antenna
 
 
 def _frequencies(args, preset: str) -> list[float]:
@@ -85,6 +85,7 @@ def _run(args) -> int:
         print(f"wrote {args.out}" + (f" (file frequency {f_mhz:g} MHz)" if f_mhz else ""))
         return 0
 
+    adopt_old_files(paths.data_directory(), paths.documents_directory())
     project, problem = load_antenna(args.project, Library(paths.stations_directory()))
     if problem:
         print(f"warning: {problem}", file=sys.stderr)

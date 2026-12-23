@@ -20,6 +20,10 @@ def data_directory() -> Path:
     return paths.data_directory()
 
 
+def documents_directory() -> Path:
+    return paths.documents_directory()
+
+
 def set_origin(project: Project, lat: float, lon: float, alt_m: float = 0.0) -> None:
     """Move the station, and mark the building under it as the user's house.
 

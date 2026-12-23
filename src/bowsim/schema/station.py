@@ -9,13 +9,17 @@ the library entry replaces that copy whenever it exists.
 
 from __future__ import annotations
 
+import itertools
 import json
+import re
+import shutil
 import uuid
 from math import hypot
 from pathlib import Path
 
 from pydantic import Field
 
+from bowsim import paths
 from bowsim.schema.models import XYZ, Atu, Constraints, Environment, Model, Origin, Project
 from bowsim.terrain_gis import enu
 
@@ -115,33 +119,70 @@ class Station(Model):
 
 
 class Library:
-    """Stations saved as one JSON file each."""
+    """Stations saved as one ``.bws`` file each, named after the station; the identity is inside the file."""
 
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
 
-    def _path(self, station_id: str) -> Path:
-        if not (len(station_id) == 32 and all(c in "0123456789abcdef" for c in station_id)):
-            raise ValueError(f"invalid station id {station_id!r}")  # ids come from project files
-        return self.directory / f"{station_id}.json"
+    def _files(self) -> list[tuple[Path, Station]]:
+        found = ((p, read_station(p)) for p in sorted(self.directory.glob(f"*{paths.STATION_SUFFIX}")))
+        return [(p, s) for p, s in found if s]
+
+    def _free_path(self, name: str, own: Path | None) -> Path:
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "station"
+        if re.fullmatch(r"(?i)con|prn|aux|nul|com\d|lpt\d", stem):  # reserved by Windows
+            stem = f"_{stem}"
+        for number in itertools.count(1):
+            path = self.directory / f"{stem}{f' ({number})' if number > 1 else ''}{paths.STATION_SUFFIX}"
+            if not path.exists() or (own is not None and path.samefile(own)):
+                return path
 
     def save(self, station: Station) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
-        self._path(station.id).write_text(station.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        own = [p for p, s in self._files() if s.id == station.id]
+        target = self._free_path(station.name, own[0] if own else None)
+        target.write_text(station.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        for old in own:  # the station was renamed
+            if old.exists() and not old.samefile(target):
+                old.unlink()
 
     def get(self, station_id: str) -> Station | None:
-        try:
-            path = self._path(station_id)
-            return Station.model_validate(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            return None
+        return next((s for _, s in self._files() if s.id == station_id), None)
 
     def all(self) -> list[Station]:
-        found = (self.get(p.stem) for p in self.directory.glob("*.json"))
-        return sorted((s for s in found if s), key=lambda s: s.name.lower())
+        return sorted((s for _, s in self._files()), key=lambda s: s.name.lower())
 
     def delete(self, station_id: str) -> None:
-        self._path(station_id).unlink(missing_ok=True)
+        for path, station in self._files():
+            if station.id == station_id:
+                path.unlink(missing_ok=True)
+
+
+def read_station(path: str | Path) -> Station | None:
+    """The station in a file, or None when it is not one."""
+    try:
+        return Station.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
+def adopt_old_files(old: Path, new: Path) -> None:
+    """Copy stations and antennas saved by earlier versions (``.json``, in the data folder) to the documents folder.
+
+    Only when the new folder does not exist yet, so that what the user deletes later does not come back. The old files
+    are left where they are.
+    """
+    stations = paths.stations_directory(new)
+    if (old / "stations").is_dir() and not stations.exists():
+        library = Library(stations)
+        for path in sorted((old / "stations").glob("*.json")):
+            if station := read_station(path):
+                library.save(station)
+    antennas = paths.antennas_directory(new)
+    if (old / "antennas").is_dir() and not antennas.exists():
+        antennas.mkdir(parents=True)
+        for path in sorted((old / "antennas").glob("*.json")):
+            shutil.copy2(path, antennas / f"{path.stem}{paths.ANTENNA_SUFFIX}")
 
 
 def for_saving(project: Project) -> Project:

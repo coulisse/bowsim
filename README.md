@@ -29,7 +29,7 @@ SYNTHETIC hill and the antenna is fictitious; no real place or measurement is sh
 
 Implemented (M1, subject to the status above):
 
-- JSON project files with schema version and migration.
+- Antenna (`.bwa`) and station (`.bws`) files in JSON, with schema version and migration.
 - Station position as latitude and longitude, or as a Maidenhead locator (4, 6 or 8 characters).
 - Cable, ground, material, band and preset catalogues with sources.
 - Twenty-eight antenna templates (`Antenna > Insert template`); wire sag, cut length and anchor loads:
@@ -124,6 +124,7 @@ Graphical application (M2):
 - One window with project tree, 3D view, plan and elevation views, property forms and results.
 - Mouse drawing of buildings, PV panels, downpipes, trees, poles, overhead lines, anchors, forbidden
   volumes, shack, cable, wires, loads, stubs, sources, chokes and radials; template insertion.
+- Wires are joined by dragging a node onto another node or wire; nodes can be dragged in 3D too.
 - Snapping, numeric entry, measure, move/rotate/copy, layers, undo/redo.
 - Live checks, wire lengths and anchor loads; background simulation with progress and cancel.
 - 3D lobe (full, reference, difference), polar cuts, SWR, R/X, losses, currents; export.
@@ -163,7 +164,8 @@ Planned or missing:
 ## Requirements and installation
 
 Saving: the **station** (house, terrain, obstacles) is kept in your station list (`Station > Save station`, no file to
-choose); the **antenna** is a `.json` file (`File > Save antenna`) that points to its station.
+choose); the **antenna** is a `.bwa` file (`File > Save antenna`) that points to its station. To give a station to
+someone, or receive one, use `Station > Export station…` and `Import station…` (`.bws` files).
 
 Every release on the [releases page](https://github.com/coulisse/bowsim/releases) has a package that needs neither
 Python nor uv (they are large, about 400 MB on Linux, because Qt, VTK and the scientific libraries are inside).
@@ -210,7 +212,8 @@ it builds them without publishing. Local build: `uv run --group packaging python
 
 **Windows:** `run.bat` starts the program (`uv sync` first). Everything BowSim needs, solver included, comes from
 PyPI as binary wheels for Windows (PyNEC 2.4.1 has one for 64-bit Windows). The author has run it on Windows; the
-automated tests run on Linux only. The data folder is chosen with `platformdirs` (`%LOCALAPPDATA%\\bowsim`).
+automated tests run on Linux only. Folders are chosen with `platformdirs` (documents for antennas
+  and stations, the user data folder for downloads).
 
 **Menu entry and icon (Linux):** `bowsim-gui --install-launcher` (or `uv run bowsim-gui --install-launcher` from
 the sources) adds BowSim to the applications menu of your user. GNOME on Wayland takes the icon of the window from
@@ -255,8 +258,9 @@ position is under `Station > Position on the map…`. `Settings > NEC-2 solver�
 A **station** is your house and surroundings, described once, in its own file. An **antenna** file only names the
 station it uses, so you draw the station once and any number of antennas can be linked to it.
 
-- Stations: `~/.local/share/bowsim/stations/` (Linux), `%LOCALAPPDATA%\\bowsim\\stations` (Windows).
-- Antennas: `~/.local/share/bowsim/antennas/` is the folder `Save as…` proposes. A linked antenna file holds the
+- Stations: `BowSim/Stations/` in your documents folder, one `.bws` file per station, named after it.
+- Antennas: `BowSim/Antennas/` in your documents folder is the one `Save as…` proposes (`.bwa` files). A linked
+  antenna file holds the
   antenna, the cable and the anchor points it is tied to, and the link; the station is read from its own file when
   the antenna is opened. If the station file is missing you are told so and nothing is invented.
 - `File > Save a standalone copy (with the station inside)…` writes a file that opens on another computer
@@ -300,7 +304,8 @@ imported buildings and elevation.
 
 Simulate with the `balanced` or `high_accuracy` preset; `draft` ignores the terrain.
 
-In the 3D view drag to move, right-drag to rotate, turn the wheel to zoom and double-click to centre (with
+In the 3D view drag an antenna node to move it (Shift: height); elsewhere the left button turns the view and the
+right one moves it. Turn the wheel to zoom and double-click to centre (with
 `Set station on map` active, double-click sets the station). The map gets sharper around the centre of the
 view as you zoom in.
 
@@ -359,8 +364,8 @@ uv run bowsim validate examples/efhw_station.json --freq 14.1
 uv run bowsim export-nec examples/efhw_station.json --freq 14.1 --out model.nec
 uv run bowsim simulate examples/efhw_station.json --band 20 --out results   
 uv run bowsim benchmark examples/efhw_station.json --freq 14.1
-uv run bowsim template dipole --out dipole.json --set length_m=10
-uv run bowsim import-nec model.nec --out imported.json
+uv run bowsim template dipole --out dipole.bwa --set length_m=10
+uv run bowsim import-nec model.nec --out imported.bwa
 ```
 
 `examples/efhw_station.json` is a fictitious station at latitude 0, longitude 0. Its antenna is not tuned.

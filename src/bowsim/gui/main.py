@@ -45,7 +45,7 @@ from bowsim.gui import dialogs, environment, icons, launcher, theme, tiles
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
-from bowsim.gui.canvas import COLOURS, Canvas
+from bowsim.gui.canvas import COLOURS, PIXELS, Canvas
 from bowsim.gui.compare import CompareView, run_label
 from bowsim.gui.document import LAYERS, Document
 from bowsim.gui.forms import ModelForm, ground_picker
@@ -62,7 +62,7 @@ from bowsim.gui.worker import Simulation
 from bowsim.gui.workspace import ANTENNA_LAYERS, STATION_LAYERS, Workspaces
 from bowsim.schema.footprint import ensure_roof, mark_house, nearest_on_outline
 from bowsim.schema.models import AntennaLine, Source, Tap
-from bowsim.schema.station import for_saving, load_antenna
+from bowsim.schema.station import adopt_old_files, for_saving, load_antenna
 from bowsim.terrain_gis import enu
 from bowsim.terrain_gis.dem import ATTRIBUTION as DEM_CREDIT
 from bowsim.terrain_gis.dem import Dem
@@ -116,6 +116,14 @@ TOOL_GROUPS = [  # palette and Draw menu: title, tool ids
     ("Feed line", ["cable", "choke", "radial"]),
     ("Antenna", ["wire", "feed", "coil", "trap", "capacitor", "resistor", "source", "stub"]),
 ]
+
+ANTENNA_FILES = "BowSim antennas (*.bwa *.json);;All files (*)"
+
+
+def with_suffix(path: str, suffix: str) -> str:
+    """A file name typed without an extension gets ours; some file dialogs do not add it."""
+    return path + suffix if path and not Path(path).suffix else path
+
 
 DOWNPIPE_REACH_M = 4.0  # a click farther than this from every wall is not a downpipe
 
@@ -291,6 +299,7 @@ class MainWindow(Workspaces, QMainWindow):
         edit = menu.addMenu("&Edit")
         self.undo_action = self._action(edit, "Undo", self.doc.undo, "Ctrl+Z")
         self.redo_action = self._action(edit, "Redo", self.doc.redo, "Ctrl+Shift+Z")
+        self.detach_action = self._action(edit, "Detach wires at node", self.detach_wires)
         edit.addSeparator()
         self._action(edit, "Delete", self.delete_selection, "Delete")
         self._action(edit, "Move / rotate / copy…", self.transform, "Ctrl+M")
@@ -313,6 +322,8 @@ class MainWindow(Workspaces, QMainWindow):
         self.save_station_action.setToolTip("Store the place in your station list; no file to choose")
         self.change_station_action = self._action(stations, "Change station of this antenna…", self.change_station)
         self._action(stations, "Create station from this antenna file…", self.station_from_project)
+        self._action(stations, "Import station…", self.import_station)
+        self._action(stations, "Export station…", self.export_station)
         stations.addSeparator()
         buildings = [self._action(stations, "Edit building…", self.edit_building, "Ctrl+E"),
                      self._action(stations, "New building…", self.new_building),
@@ -836,6 +847,22 @@ class MainWindow(Workspaces, QMainWindow):
             self.doc.message.emit("Select a building first")
         return ref
 
+    def drop_node(self, node_id: str, xyz, anchor_id=None, to_screen=None, cursor=None, pixels: float = PIXELS) -> None:
+        """A node was dragged and released, in a drawing view or in 3D."""
+        node = wire = None
+        if cursor is not None and self.snapping():
+            node, wire = scene.drop_target(self.doc.project, node_id, to_screen, cursor, pixels)
+        if self.doc.edit(lambda p: scene.drop_node(p, node_id, xyz, anchor_id, node, wire)) and (node or wire):
+            self.doc.select(("node", node or node_id))
+            self.doc.message.emit("Wires joined (Undo, or Edit > Detach wires at node, to separate them)")
+
+    def detach_wires(self) -> None:
+        nodes = [key for kind, key in self.doc.selection if kind == "node"]
+        if len(nodes) != 1:
+            self.doc.message.emit("Select one node where wires meet")
+            return
+        self.doc.edit(lambda p: scene.detach(p, nodes[0]))
+
     def finish(self, canvas: Canvas) -> None:
         tool, points, anchors = self.tool, canvas.points, canvas.anchors_hit
         canvas.points, canvas.anchors_hit = [], []
@@ -961,7 +988,8 @@ class MainWindow(Workspaces, QMainWindow):
         if path is None:
             if not self._confirm_discard():
                 return
-            path, _ = QFileDialog.getOpenFileName(self, "Open antenna", "", "BowSim projects (*.json)")
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Open antenna", str(paths.antennas_directory(environment.documents_directory())), ANTENNA_FILES)
         if path:
             try:
                 project, problem = load_antenna(path, self.library())
@@ -1022,21 +1050,23 @@ class MainWindow(Workspaces, QMainWindow):
             return
         path = self.doc.path
         if save_as or not path:
-            folder = paths.antennas_directory(environment.data_directory())
+            folder = paths.antennas_directory(environment.documents_directory())
             folder.mkdir(parents=True, exist_ok=True)
             name = self.doc.project.project_meta.name.strip().replace("/", "_") or "antenna"
-            path, _ = QFileDialog.getSaveFileName(self, "Save antenna", str(folder / f"{name}.json"),
-                                                  "BowSim projects (*.json)")
+            path, _ = QFileDialog.getSaveFileName(self, "Save antenna", str(folder / f"{name}{paths.ANTENNA_SUFFIX}"),
+                                                  ANTENNA_FILES)
+            path = with_suffix(path, paths.ANTENNA_SUFFIX)
         if path:
             self._write(path, standalone=False)
 
     def save_standalone(self) -> None:
         """A copy that carries its station inside, to open on another computer."""
-        folder = paths.antennas_directory(environment.data_directory())
+        folder = paths.antennas_directory(environment.documents_directory())
         folder.mkdir(parents=True, exist_ok=True)
         name = self.doc.project.project_meta.name.strip().replace("/", "_") or "antenna"
-        path, _ = QFileDialog.getSaveFileName(self, "Save a standalone copy", str(folder / f"{name}_standalone.json"),
-                                              "BowSim projects (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save a standalone copy",
+                                              str(folder / f"{name}_standalone{paths.ANTENNA_SUFFIX}"), ANTENNA_FILES)
+        path = with_suffix(path, paths.ANTENNA_SUFFIX)
         if path:
             self._write(path, standalone=True)
 
@@ -1465,6 +1495,10 @@ def main() -> int:
     app.setApplicationDisplayName("BowSim")
     app.setDesktopFileName(launcher.NAME)
     app.setWindowIcon(QIcon(str(launcher.icon_path())))
+    try:
+        adopt_old_files(paths.data_directory(), paths.documents_directory())
+    except OSError as error:  # the old files are still there to be opened by hand
+        print(f"bowsim-gui: the files of an earlier version could not be copied: {error}", file=sys.stderr)
     window = MainWindow()
     if len(sys.argv) > 1:
         window.open(sys.argv[1])

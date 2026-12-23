@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added (wire joints, 3D editing, file names)
+- A node dragged onto another joins the two wires, which then move together; dragged onto the middle of a wire, it
+  splits it, keeping feedpoint, loads and tapering in place. A wire drawn from a point of another is joined to it.
+  `Edit > Detach wires at node` (or right click on the node) separates them.
+- 3D view: antenna nodes can be dragged (Shift: height), with the same joining.
+- Antennas are saved as `.bwa` and stations as `.bws` files, in `BowSim/Antennas` and `BowSim/Stations` in the
+  documents folder; station files carry the station's name. `Station > Import station…` and `Export station…`.
+  Files of earlier versions are copied there at the first start, and `.json` files still open.
+
 ### Fixed
 - The first wire drawn in a new antenna was rejected ("unknown conductor ''"). It now gets the feedpoint in its
   middle; the last wire of an antenna can also be deleted.

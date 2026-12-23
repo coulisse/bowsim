@@ -213,5 +213,5 @@ def test_antenna_file_names_its_station_instead_of_containing_it(window, tmp_pat
 def test_stations_and_antennas_live_in_different_folders(tmp_path):
     from bowsim import paths
 
-    assert paths.stations_directory(tmp_path).name == "stations" and paths.antennas_directory(tmp_path).name == "antennas"
+    assert paths.stations_directory(tmp_path).name == "Stations" and paths.antennas_directory(tmp_path).name == "Antennas"
     assert paths.stations_directory(tmp_path) != paths.antennas_directory(tmp_path)

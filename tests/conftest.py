@@ -26,6 +26,16 @@ def metric_units():
     units.set_unit("m")
 
 
+@pytest.fixture(autouse=True)
+def documents(tmp_path, monkeypatch):
+    """No test may write in the documents folder of the person running it."""
+    from bowsim import paths
+
+    folder = tmp_path / "documents"
+    monkeypatch.setattr(paths, "documents_directory", lambda: folder)
+    return folder
+
+
 @pytest.fixture
 def project():
     return load_project(EXAMPLE)

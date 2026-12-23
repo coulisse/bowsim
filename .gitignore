@@ -12,3 +12,5 @@ results/
 *.sv
 # Projects saved in the root folder contain the real station position.
 /*.json
+/*.bwa
+/*.bws

@@ -6,15 +6,18 @@ aside with its undo history and receives the station when the workspace is left.
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from pathlib import Path
+
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from bowsim import paths
 from bowsim.gui import environment
 from bowsim.gui.document import new_project
 from bowsim.gui.stations import StationList
 from bowsim.schema.models import Project
-from bowsim.schema.station import Library, Station
+from bowsim.schema.station import Library, Station, read_station
 
+STATION_FILES = "BowSim stations (*.bws *.json);;All files (*)"
 STATION_TOOLS = {"earthwork", "origin", "zone", "boundary", "building", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
 ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "capacitor", "resistor", "source", "stub", "choke", "radial"}
 STATION_LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "station")
@@ -35,7 +38,7 @@ class Workspaces:
     _antenna_state: tuple | None = None
 
     def library(self) -> Library:
-        return Library(paths.stations_directory(environment.data_directory()))
+        return Library(paths.stations_directory(environment.documents_directory()))
 
     def linked(self) -> bool:
         return self.station is None and self.doc.project.project_meta.station_id is not None
@@ -104,6 +107,52 @@ class Workspaces:
         self.library().save(self.station)
         self.doc.mark_saved()
         self.doc.message.emit(f"Station '{self.station.name}' saved")
+
+    def import_station(self, path: str | None = None) -> None:
+        """Add a station received from somewhere else to the list."""
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Import station", "", STATION_FILES)
+        if not path:
+            return
+        station = read_station(path)
+        if station is None:
+            QMessageBox.warning(self, "Import station", f"{path} is not a BowSim station file")
+            return
+        old = self.library().get(station.id)
+        if old and QMessageBox.question(self, "Import station", f"'{old.name}' is this same station: replace it?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.library().save(station)
+        except OSError as error:
+            QMessageBox.warning(self, "Import station", str(error))
+            return
+        self.doc.message.emit(f"Station '{station.name}' added to your stations")
+
+    def export_station(self, path: str | None = None) -> None:
+        """A copy of the station being edited, or of the one the antenna uses."""
+        if self.station is not None:
+            station = Station.from_project(self.doc.project, self.station.name, self.station.id)
+        else:
+            identifier = self.doc.project.project_meta.station_id
+            station = self.library().get(identifier) if identifier else None
+        if station is None:
+            self.doc.message.emit("No station to export: open one, or give this antenna a station")
+            return
+        if path is None:
+            name = station.name.replace("/", "_")
+            path, _ = QFileDialog.getSaveFileName(self, "Export station", f"{name}{paths.STATION_SUFFIX}",
+                                                  STATION_FILES)
+            if path and not Path(path).suffix:
+                path += paths.STATION_SUFFIX
+        if not path:
+            return
+        try:
+            Path(path).write_text(station.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        except OSError as error:
+            QMessageBox.warning(self, "Export station", str(error))
+            return
+        self.doc.message.emit(f"Station written to {path}")
 
     def leave_station(self) -> bool:
         """Back to the antenna; False if the user cancels."""
