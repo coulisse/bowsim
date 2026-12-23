@@ -7,6 +7,10 @@
   middle; the last wire of an antenna can also be deleted.
 - Drawing the cable route of an antenna linked to a station was rejected unless it started exactly on the shack.
   The cable now starts at the station's shack, whichever end it is drawn from.
+- A cable ending on the feedpoint of a hand-drawn antenna was reported as overlapping the antenna.
+- A cable or wire that goes back over its own line made the solver fail with a Python traceback. It is now reported
+  before solving, and any other geometry PyNEC refuses gives a plain message.
+- The name of the station being used or edited is shown in the status bar instead of the toolbar.
 
 ### Added (installers)
 - A `v*` tag now also builds a Windows setup program (PyInstaller, Inno Setup) and a Linux AppImage, each checked

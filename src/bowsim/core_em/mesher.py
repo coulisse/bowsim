@@ -123,6 +123,27 @@ def _antenna(model: WireModel, project: Project, seg: float, f_mhz: float, feed_
     return feed_c
 
 
+def _on_feed_section(model: WireModel, project: Project, point: np.ndarray) -> bool:
+    """Whether a cable route ends on the feed section, and so must not get an extra piece lying along the antenna.
+
+    The user clicks on the middle of the section, the shield leaves from one of its ends. The marker is drawn on the
+    straight line between the wire ends, which is above the wire when it sags: both lines count.
+    """
+    source = model.wires[model.source[0]]
+    feed = project.antenna.feed
+    wire = next(c for c in project.antenna.conductors if c.id == feed.conductor_id)
+    ends = {n.id: np.array(n.xyz, float) for n in project.antenna.nodes}
+    along = ends[wire.to] - ends[wire.from_]
+    marker = ends[wire.from_] + feed.position_norm * along
+    half = np.subtract(source.end, source.start) / 2
+    chord = along / np.linalg.norm(along) * np.linalg.norm(half)
+    for a, b in ((marker - chord, marker + chord), (np.array(source.start), np.array(source.end))):
+        t = np.clip((point - a) @ (b - a) / ((b - a) @ (b - a)), 0.0, 1.0)
+        if np.linalg.norm(a + t * (b - a) - point) < 0.05:
+            return True
+    return False
+
+
 def _shield(model: WireModel, project: Project, feed_c: np.ndarray, seg: float, f_mhz: float) -> None:
     station = project.rf_station
     coax = station.coax
@@ -131,7 +152,7 @@ def _shield(model: WireModel, project: Project, feed_c: np.ndarray, seg: float, 
         return
     z_min = max(0.001 * wavelength(f_mhz), 0.05)
     path = [np.array(p, float) for p in coax.path_xyz]
-    if np.linalg.norm(path[-1] - feed_c) > 0.01:
+    if not _on_feed_section(model, project, path[-1]):
         path.append(feed_c)
         model.note("the cable route was extended to reach the feedpoint")
     else:
@@ -178,6 +199,10 @@ def _shield(model: WireModel, project: Project, feed_c: np.ndarray, seg: float, 
         radials = station.ground_system.radials
         # Point the rod stub into the widest gap between radials.
         used = sorted(r.azimuth_deg for r in radials) or [270.0]
+        if end[2] - z_min <= 0.05 and len(path) > 1:  # the cable leaves along the ground: keep the stub away from it
+            dx, dy = (path[1] - path[0])[:2]
+            if np.hypot(dx, dy) > 1e-3:
+                used = sorted([*used, float(np.degrees(np.arctan2(dx, dy))) % 360])
         gaps = np.diff(used + [used[0] + 360])
         free = np.radians(used[int(gaps.argmax())] + gaps.max() / 2)
         tip = bottom + stub * np.array([np.sin(free), np.cos(free), 0])

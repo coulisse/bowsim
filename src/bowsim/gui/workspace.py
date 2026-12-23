@@ -74,7 +74,7 @@ class Workspaces:
         meta = self.doc.project.project_meta
         where = (f"STATION: {self.station.name}" if station else
                  f"ANTENNA on station: {meta.station_name}" if linked else "ANTENNA (no saved station)")
-        self.workspace_label.setText(f"  {where}  ")
+        self.workspace_label.setText(where)
 
     # --- switching ----------------------------------------------------------
     def edit_station(self, station: Station) -> None:

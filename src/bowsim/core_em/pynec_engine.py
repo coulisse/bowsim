@@ -87,6 +87,11 @@ def segment_resistance(kind: int, f1: float, f2: float, f3: float, length: float
     raise ValueError(f"LD type {kind} with these values is not supported by the PyNEC engine")
 
 
+GEOMETRY_REFUSED = ("the NEC-2 solver refused the geometry: look for wires or cable stretches that overlap, cross "
+                    "without a common end, or go into the ground")
+REFUSED_EXIT = 3
+
+
 def build_and_run(deck: str) -> NecResult:
     """Translate the deck into PyNEC calls, solve, and collect the results."""
     from PyNEC import nec_context
@@ -111,7 +116,10 @@ def build_and_run(deck: str) -> NecResult:
             geometry.wire(ints[0], ints[1], *numbers[2:8], numbers[8], 1.0, 1.0)
             wires.append((ints[0], ints[1], np.array(numbers[2:5]), np.array(numbers[5:8]), numbers[8]))
         elif card == "GE":
-            context.geometry_complete(ints[0] if ints else 0)
+            try:
+                context.geometry_complete(ints[0] if ints else 0)
+            except RuntimeError as error:  # nec2++ does not say which wire it dislikes
+                raise EngineError(GEOMETRY_REFUSED) from error
             after_geometry = True
         elif card == "GN":
             padded = numbers + [0.0] * (8 - len(numbers))
@@ -194,7 +202,11 @@ def structure_loss(loads, tags, lengths, currents, radius_of, f_mhz) -> float:
 
 def main(argv: list[str]) -> int:
     """Worker entry point: ``python -m bowsim.core_em.pynec_engine deck.nec result.npz``."""
-    result = build_and_run(Path(argv[0]).read_text(encoding="ascii"))
+    try:
+        result = build_and_run(Path(argv[0]).read_text(encoding="ascii"))
+    except EngineError as error:
+        print(error, file=sys.stderr)
+        return REFUSED_EXIT
     np.savez(argv[1], impedance=result.impedance, power=result.input_power_w, loss=result.structure_loss_w,
              currents=result.currents, pattern=result.pattern)
     return 0
@@ -227,6 +239,8 @@ class PyNecEngine(NecEngine):
                 proc = subprocess.Popen([*worker_command(), str(source), str(output)], stdout=stderr, stderr=stderr,
                                         cwd=directory)
                 wait_for(proc, self.cancel, self.timeout_s)
+            if proc.returncode == REFUSED_EXIT:
+                raise EngineError(GEOMETRY_REFUSED)
             if proc.returncode != 0 or not output.exists():
                 raise EngineError(f"PyNEC failed (exit {proc.returncode}): {log.read_text(errors='replace').strip()[-800:]}")
             with np.load(output) as data:

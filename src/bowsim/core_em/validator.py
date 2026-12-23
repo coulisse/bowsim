@@ -108,7 +108,14 @@ def check_model(model: WireModel, f_mhz: float, ground: bool = True) -> list[Iss
         for x, (i, di) in enumerate(members):
             for j, dj in members[x + 1:]:
                 if float(di @ dj) > np.cos(np.radians(15)):
-                    item = f"{model.wires[owner[i]].source}|{model.wires[owner[j]].source}"
+                    a, b = model.wires[owner[i]].source, model.wires[owner[j]].source
+                    item = f"{a}|{b}"
+                    # The overlap check above skips wires with a common end: here one folds back along the other.
+                    aside = float(np.linalg.norm(np.cross(di, dj))) * min(lengths[i], lengths[j])
+                    if owner[i] != owner[j] and aside < max(radii[i], radii[j]):
+                        add("error", "overlap", item, f"{a} and {b} run along each other from a common point: "
+                            "remove the part that goes back over the same line")
+                        continue
                     add("warning", "acute_angle", item, f"{item}: junction angle below 15 degrees")
     source = int(np.flatnonzero(owner == model.source[0])[model.source[1] - 1])
     feed_wire = np.flatnonzero(owner == model.source[0])

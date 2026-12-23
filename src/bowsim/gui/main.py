@@ -217,12 +217,13 @@ class MainWindow(Workspaces, QMainWindow):
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.cancel_simulation)
         self.cursor_label = QLabel()
+        self.workspace_label = QLabel()  # which antenna or station is being edited
         self.env_label = QLabel()  # permanent: temporary messages must not hide what was downloaded
         self.download_bar = QProgressBar()
         self.download_bar.setRange(0, 0)  # busy: the servers do not announce a size
         self.download_bar.setMaximumWidth(100)
         self.download_bar.hide()
-        for widget in (self.env_label, self.download_bar, self.cursor_label, self.progress, self.cancel_button):
+        for widget in (self.workspace_label, self.env_label, self.download_bar, self.cursor_label, self.progress, self.cancel_button):
             self.statusBar().addPermanentWidget(widget)
         self.progress.hide()
         self.cancel_button.hide()
@@ -412,8 +413,6 @@ class MainWindow(Workspaces, QMainWindow):
         # One toolbar: where am I, files, history, the two main jobs.
         bar.addAction(self.station_action)
         bar.addAction(self.antenna_action)
-        self.workspace_label = QLabel()
-        bar.addWidget(self.workspace_label)
         bar.addSeparator()
         bar.addAction(open_action)
         bar.addAction(save_action)
