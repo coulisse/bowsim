@@ -78,14 +78,15 @@ class Station(Model):
     def from_project(cls, project: Project, name: str, station_id: str | None = None) -> Station:
         rf = project.rf_station
         data = {"name": name, "origin_wgs84": project.project_meta.origin_wgs84, "environment": project.environment,
-                    "constraints": project.constraints, "shack_xyz": rf.shack_xyz, "tx_power_w": rf.tx_power_w, "atu": rf.atu}
+                    "constraints": project.constraints.model_copy(update={"anchors": []}), "shack_xyz": rf.shack_xyz, "tx_power_w": rf.tx_power_w, "atu": rf.atu}
         if station_id:
             data["id"] = station_id
         return cls(**data).model_copy(deep=True)
 
     def content(self) -> dict:
         """Everything a project copies from the station (not its identity)."""
-        return self.model_dump(exclude={"id", "name", "station_version"})
+        return self.model_dump(exclude={"id": True, "name": True, "station_version": True,
+                                        "constraints": {"anchors"}})
 
     def apply(self, project: Project) -> Project:
         """A copy of ``project`` using this station."""
@@ -100,21 +101,12 @@ class Station(Model):
         out.project_meta.station_id, out.project_meta.station_name = self.id, self.name
         out.project_meta.origin_wgs84 = source.origin_wgs84
         out.environment, out.constraints = source.environment, source.constraints
+        # Anchor points are the antenna's; station files written before kept them, so hand those over.
+        out.constraints.anchors = project.model_copy(deep=True).constraints.anchors or source.constraints.anchors
         rf = out.rf_station
         if rf.coax and rf.coax.path_xyz[0] == rf.shack_xyz:
             rf.coax.path_xyz[0] = source.shack_xyz  # the cable still starts at the shack
         rf.shack_xyz, rf.tx_power_w, rf.atu = source.shack_xyz, source.tx_power_w, source.atu
-        # Antenna ends follow their anchor point when it was moved, and are detached when it was removed.
-        old = {a.id: a.xyz for a in project.constraints.anchors}
-        new = {a.id: a.xyz for a in out.constraints.anchors}
-        for node in out.antenna.nodes:
-            if node.anchor_id is None:
-                continue
-            if node.anchor_id not in new:
-                node.anchor_id = None
-            elif node.anchor_id in old and old[node.anchor_id] != new[node.anchor_id]:
-                node.xyz = tuple(p + b - a for p, a, b in zip(node.xyz, old[node.anchor_id], new[node.anchor_id],
-                                                              strict=True))
         return out
 
 

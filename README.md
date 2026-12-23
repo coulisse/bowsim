@@ -271,8 +271,9 @@ station it uses, so you draw the station once and any number of antennas can be 
    on your house, `Use this position`. The map background is switched on and the elevation (5 km) and buildings
    (200 m) are downloaded; a station without elevation data gets it when it is opened in the Station workspace.
    With `Settings > Get terrain and map automatically` off, you are asked what to download instead.
-3. Draw or correct your house, trees, poles, anchor points and the shack. `Save station`.
-4. `New` > choose the station > `New antenna here`. The station is shown but cannot be moved by mistake.
+3. Draw or correct your house, trees, poles and the shack. `Save station`.
+4. `New` > choose the station > `New antenna here`. The station is shown but cannot be moved by mistake. Anchor
+   points are part of the antenna: draw them here.
 
 Antennas opened after the station was edited use the newer station; simulate again. An older project file can
 become a station with `Station > Create station from this antenna file…`.
@@ -292,6 +293,11 @@ The building under the station position is **your house** and is drawn in blue (
 - Click a white handle and use `Add corner` or `Add body` (a second rectangular part with its own height and
   roof); click a yellow handle and use `Remove corner`.
 - `Make rectangular` replaces an irregular OpenStreetMap outline: hip roofs need 4 corners.
+- `Roof along walls` lays the ridge along the longest wall (press again to lay it across); `Turn roof left/right`
+  adjusts it by 5°, and `Ridge` takes any angle.
+- To draw the ridge yourself, use the `Roof ridge` tool of the Station workspace: in the plan view click its two
+  ends over the building. A gable ridge may be off centre (one straight ridge for each building); on a shed roof
+  the line marks the high side.
 - Wall and roof materials, floors, gutters and exact coordinates are in the panel on the right.
 
 **Balconies and window grilles:** click a white handle, then `Add balcony` or `Add grille`; choose the item in
@@ -306,6 +312,13 @@ imported buildings and elevation.
 
 Simulate with the `balanced` or `high_accuracy` preset; `draft` ignores the terrain.
 
+**2D Drawing** (`F4`, or the box on the view bar) shows four views of the same size, as drawing programs do:
+top (`Plan`), `Front`, right (`Side`) and isometric 3D. The 2D views move and zoom as one and mark where the pointer
+is, and a wire or cable started in one continues in the others. To set a height while drawing: click the point in the
+top view, then click the front or right view on its dotted vertical line. Click a view's title to show it alone.
+`F11` switches full screen on and off, hiding the menus and the toolbar.
+In every 2D view a light cross follows the pointer.
+
 The `Plan` view tints pitched roofs and picks out their ridge in yellow; `Front` and `Side` show the roofs and
 the ground cut through the station.
 
@@ -314,8 +327,8 @@ right one moves it. Turn the wheel to zoom and double-click to centre (with
 `Set station on map` active, double-click sets the station). The map gets sharper around the centre of the
 view as you zoom in.
 
-The status bar shows, on the left, the station in use and, on the right, what is loaded (elevation, imported
-buildings, map tiles downloading or failed). At high zoom open countryside is a nearly blank tile: zoom out with the wheel.
+The status bar shows, on the left, the station in use and, on the right, the pointer position; downloads in progress
+or failed appear there too. At high zoom open countryside is a nearly blank tile: zoom out with the wheel.
 
 Downloads are kept under the user data directory (`~/.local/share/bowsim`) and reused without network.
 **Privacy:** these downloads, the map and the address search tell the servers (OpenStreetMap, Nominatim,
@@ -433,8 +446,8 @@ position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, 
 - The ground rod is a resistor on a raised stub; radials are raised. Ground losses are uncertain.
 - Wire insulation is an equivalent inductance. Radius steps in tubes are not corrected.
 - Metal gable and shed roofs enter the simulation on any footprint, flat ones on 4 corners; hip roofs are drawn
-  but listed as excluded. The ridge runs along X or Y (on a 4-corner footprint, the simulated gable ridge follows
-  the walls).
+  but listed as excluded. The ridge runs along X or Y, turned by the roof's angle (an unturned gable on 4 corners
+  is simulated with its ridge along the walls).
 - Metal grilles and railings are coarse wire frames: single bars are not resolved. Water cannot be modelled.
 - Where the wire grids of adjoining buildings, or of a fence or wall beside a pole, would overlap, only one is kept (poles and trunks first, then fences, then buildings in order); the results say so.
 - Building dielectrics cannot be represented; walls are resistively loaded grids (rough estimate).

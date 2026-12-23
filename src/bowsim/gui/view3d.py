@@ -25,7 +25,7 @@ from pyvistaqt import QtInteractor
 from bowsim.core_em.roof import PitchedRoof
 from bowsim.gui import items as scene
 from bowsim.gui import theme, tiles
-from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE
+from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE, _imported
 from bowsim.gui.drag3d import NodeDrag
 from bowsim.schema.footprint import balcony_outline, contains
 from bowsim.terrain_gis import earthworks, enu
@@ -110,8 +110,8 @@ def building_mesh(b) -> list[tuple[pv.PolyData, str]]:
     return out
 
 
-def feature_mesh(f) -> list[tuple[pv.PolyData, str, float]]:
-    """(mesh, colour, opacity) for a balcony, grille, fence or pool."""
+def feature_mesh(f, level: float = 0.0) -> list[tuple[pv.PolyData, str, float]]:
+    """(mesh, colour, opacity) for a balcony, grille, fence or pool; a pool is raised to ``level``."""
     colour = {"metal": "#455a64", "reinforced_concrete": "#9e9e9e", "wood": "#a67c52", "masonry": "#b0a090"}
     out = []
 
@@ -134,12 +134,12 @@ def feature_mesh(f) -> list[tuple[pv.PolyData, str, float]]:
         for p, q in ((b, c), (c, d), (d, a)):
             bars(p, q, f.base_m, top, 0.15 if f.material == "metal" else 0.4)
     elif f.type == "pool":
-        points = np.array([[*q, max(f.height_m, 0.03)] for q in f.points_xy])
+        points = np.array([[*q, level + max(f.height_m, 0.03)] for q in f.points_xy])
         n = len(points)
         out.append((pv.PolyData(points, faces=[n, *range(n)]), "#29b6f6", 0.8))
         if f.height_m > 0:
             for p, q in zip(f.points_xy, [*f.points_xy[1:], f.points_xy[0]], strict=True):
-                bars(p, q, 0.0, f.height_m, 0.5)
+                bars(p, q, level, level + f.height_m, 0.5)
     else:
         for p, q in itertools.pairwise(f.points_xy):
             bars(p, q, f.base_m, top, 0.15 if f.type == "grille" else 0.3)
@@ -302,6 +302,7 @@ class View3D(QWidget):
         strip.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         strip.setFixedHeight(controls.sizeHint().height() + strip.horizontalScrollBar().sizeHint().height() + 4)
         layout.addWidget(strip)
+        self.controls = strip
         self.plotter = QtInteractor(self)
         layout.addWidget(self.plotter, 1)
         self.node_drag = NodeDrag(self)
@@ -471,6 +472,16 @@ class View3D(QWidget):
                     self._add("detail", patch, texture=texture)
         self.plotter.render()
 
+    def set_compact(self, compact: bool) -> None:
+        """One of the four drawing views: only the picture, isometric, framed on the station."""
+        self.controls.setVisible(not compact)
+        self.hint.setVisible(not compact)
+        if compact:
+            self.plotter.disable_parallel_projection()
+            self.plotter.view_isometric()
+            self.frame(own=True)
+            self.update_detail()
+
     def set_view(self, view: str) -> None:
         if view == "iso":
             self.plotter.disable_parallel_projection()
@@ -490,10 +501,15 @@ class View3D(QWidget):
         self.plotter.set_background(colours.view3d_background)
         self.plotter.render()
 
-    def frame(self) -> None:
-        """Fit the station and antenna, not the (much larger) ground and map, with the station in the middle."""
-        points = [p for i in scene.items(self.doc.project) if scene.LAYER_OF[i.ref[0]] not in self.doc.hidden
-                  for p in i.points]
+    def frame(self, own: bool = False) -> None:
+        """Fit the station and antenna, not the (much larger) ground and map, with the station in the middle.
+
+        ``own`` also leaves out the neighbours imported from the map.
+        """
+        items = [i for i in scene.items(self.doc.project) if scene.LAYER_OF[i.ref[0]] not in self.doc.hidden]
+        if own:
+            items = [i for i in items if not _imported(i)] or items
+        points = [p for i in items for p in i.points]
         if not points:
             self.plotter.reset_camera()
             return
@@ -568,7 +584,9 @@ class View3D(QWidget):
                     ring = np.array([*item.points, item.points[0]]) + [0, 0, level]
                     self._add(f"{name}#{level}", pv.lines_from_points(ring).tube(radius=0.05), color=colour)
             elif kind == "feature":
-                for i, (mesh, material, opacity) in enumerate(feature_mesh(scene.model_of(project, item.ref))):
+                f = scene.model_of(project, item.ref)
+                level = self._ground_level(f.points_xy) if f.type == "pool" else 0.0
+                for i, (mesh, material, opacity) in enumerate(feature_mesh(f, level)):
                     self._add(f"{name}#{i}", mesh, color=colour if selected else material, opacity=opacity)
             elif kind == "box":
                 a, b_ = item.points
@@ -605,6 +623,16 @@ class View3D(QWidget):
             self._first = False
         self.update_detail()
 
+    def _ground_level(self, points) -> float:
+        """Highest drawn ground around an outline, so that something flat on it is not buried."""
+        dem, edits = self.window_.dem(), self.doc.project.environment.terrain_edits
+        if not dem and not edits:
+            return 0.0
+        low, high = np.min(points, axis=0) - self._cell, np.max(points, axis=0) + self._cell
+        x, y = np.meshgrid(np.linspace(low[0], high[0], 15), np.linspace(low[1], high[1], 15))
+        z = (dem.height(x, y) if dem else np.zeros_like(x)) + earthworks.height(list(edits), x, y)
+        return max(float(z.max()), 0.0)
+
     def _ground(self, low, high) -> None:
         """Flat plane, or the elevation data (with the map on it when the map is switched on)."""
         dem, origin = self.window_.dem(), self.doc.project.project_meta.origin_wgs84
@@ -618,6 +646,7 @@ class View3D(QWidget):
                               i_size=high[0] - low[0], j_size=high[1] - low[1], i_resolution=10, j_resolution=10)
             self._add("ground", ground, color="#c8d6b9", show_edges=True, edge_color="#b0c0a0")
             return
+        self._cell = 2 * half / (200 if edits else 100)
         if dem or edits:
             mesh = terrain_mesh(dem, half, 200 if edits else 100, edits)
         else:

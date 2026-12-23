@@ -61,6 +61,10 @@ class Roof(Model):
     type: Literal["flat", "shed", "gable", "hip"] = "flat"
     ridge_height_m: float | None = None
     ridge_axis: Literal["X", "Y"] = "X"
+    ridge_angle_deg: float = Field(0.0, ge=-180, le=180, description="Turns the ridge from ridge_axis, "
+                                   "counter-clockwise seen from above")
+    ridge_offset_m: float = Field(0.0, description="Moves the ridge of a gable roof from the middle, to the left "
+                                  "of its direction")
     material: Literal["clay_tiles", "tiles", "sheet_metal", "wood", "concrete"] = "tiles"
     pv_polygons_3d: list[list[XYZ]] = []
 

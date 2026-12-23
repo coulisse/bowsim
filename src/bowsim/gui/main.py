@@ -42,15 +42,16 @@ from bowsim.core_em.deck import read_deck, write_deck
 from bowsim.core_em.engine import PYNEC, EngineError, NecEngine, make_engine
 from bowsim.core_em.export import export_all
 from bowsim.core_em.mesher import mesh
+from bowsim.core_em.roof import ridge_through
 from bowsim.core_em.validator import check_project
 from bowsim.gui import dialogs, environment, icons, launcher, theme, tiles
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
-from bowsim.gui.canvas import COLOURS, PIXELS, Canvas
+from bowsim.gui.canvas import COLOURS, PIXELS, Canvas, link, unlink
 from bowsim.gui.compare import CompareView, run_label
 from bowsim.gui.document import LAYERS, Document
-from bowsim.gui.forms import ModelForm, ground_picker
+from bowsim.gui.forms import ModelForm, ground_picker, replace_form
 from bowsim.gui.licenses import LicenseDialog
 from bowsim.gui.mappicker import PositionPicker
 from bowsim.gui.palette import ToolPalette
@@ -62,7 +63,7 @@ from bowsim.gui.view3d import View3D
 from bowsim.gui.viewarea import ViewArea
 from bowsim.gui.worker import Simulation
 from bowsim.gui.workspace import ANTENNA_LAYERS, STATION_LAYERS, Workspaces
-from bowsim.schema.footprint import ensure_roof, mark_house, nearest_on_outline
+from bowsim.schema.footprint import contains, ensure_roof, mark_house, nearest_on_outline
 from bowsim.schema.models import AntennaLine, Source, Tap
 from bowsim.schema.station import adopt_old_files, for_saving, load_antenna
 from bowsim.terrain_gis import enu
@@ -78,6 +79,7 @@ TOOLS = [  # id, menu text, hint
     ("building", "Building", "Click the corners; Enter, double-click or right-click to close and extrude"),
     ("pv", "Solar panel (PV)", "Select a building first, click the corners of the photovoltaic panel on its roof, press Enter"),
     ("downpipe", "Downpipe", "Click on a wall of a building: the downpipe snaps to the nearest wall"),
+    ("ridge", "Roof ridge", "In plan view, click the two ends of the ridge over a building"),
     ("fence", "Fence / gate", "Click the points, press Enter; select it to set height and material"),
     ("pool", "Pool", "Click the corners, press Enter"),
     ("earthwork", "Hill or hollow", "Click the centre, then give the height (negative = hollow) and radius; the slope, an island that stays as it was (a raised house) and the exact values are in the properties"),
@@ -103,7 +105,7 @@ TOOLS = [  # id, menu text, hint
 ]
 
 TOOL_KIND = {  # the kind of object a tool creates: its colour is the one of the selection
-    "building": "building", "pv": "pv", "downpipe": "downpipe", "fence": "feature", "pool": "feature",
+    "building": "building", "ridge": "building", "pv": "pv", "downpipe": "downpipe", "fence": "feature", "pool": "feature",
     "earthwork": "earthwork", "tree": "obstacle", "pole": "obstacle", "overhead_line": "obstacle", "box": "box", "anchor": "anchor",
     "zone": "zone", "boundary": "boundary", "shack": "shack", "cable": "cable", "choke": "choke",
     "radial": "radial", "wire": "conductor", "feed": "feed", "coil": "load", "trap": "load", "capacitor": "load", "resistor": "load",
@@ -112,7 +114,7 @@ TOOL_KIND = {  # the kind of object a tool creates: its colour is the one of the
 TOOL_GROUPS = [  # palette and Draw menu: title, tool ids
     ("Select", ["select", "measure"]),
     ("Station place", ["origin", "shack"]),
-    ("Buildings", ["building", "pv", "downpipe", "fence", "pool"]),
+    ("Buildings", ["building", "ridge", "pv", "downpipe", "fence", "pool"]),
     ("Surroundings", ["earthwork", "tree", "pole", "overhead_line", "box"]),
     ("Where the antenna may go", ["anchor", "zone", "boundary"]),
     ("Feed line", ["cable", "choke", "radial"]),
@@ -229,8 +231,10 @@ class MainWindow(Workspaces, QMainWindow):
                                     ("checks", "Checks", self.problems)):
             self.area.add(name, title, widget, "results")
         self.area.set_secondary("3d")
+        self.area.quad_names = ("plan", "front", "side", "3d")
+        self.area.quad_titles = ("[Top] Plan", "[Front]", "[Right] Side", "[Isometric] 3D")
         self.area.header.addWidget(self.stale)
-        self.area.bar.insertWidget(self.area.bar.count() - 3, self.frequency)
+        self.area.add_to_bar(self.frequency)
         self.setCentralWidget(self.area)
 
         self.tree.setMinimumWidth(180)
@@ -256,7 +260,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.cancel_button.clicked.connect(self.cancel_simulation)
         self.cursor_label = QLabel()
         self.workspace_label = QLabel()  # which antenna or station is being edited
-        self.env_label = QLabel()  # permanent: temporary messages must not hide what was downloaded
+        self.env_label = QLabel()  # downloads in progress or failed
         self.download_bar = QProgressBar()
         self.download_bar.setRange(0, 0)  # busy: the servers do not announce a size
         self.download_bar.setMaximumWidth(100)
@@ -295,6 +299,7 @@ class MainWindow(Workspaces, QMainWindow):
         action = QAction(text, self)
         if shortcut:
             action.setShortcut(QKeySequence(shortcut))
+            self.addAction(action)  # shortcuts keep working while full screen hides the menu bar
         action.triggered.connect(lambda _=False: slot())
         menu.addAction(action)
         if toolbar:
@@ -422,6 +427,9 @@ class MainWindow(Workspaces, QMainWindow):
                                   f"Ctrl+{number}" if number <= 9 else None)
             action.setStatusTip("Show this view in the working area")
         view.addSeparator()
+        self.fullscreen_action = self._action(view, "Full screen", self.toggle_full_screen, "F11")
+        self.fullscreen_action.setCheckable(True)
+        self._action(view, "2D Drawing (four views)", lambda: self.area.set_quad(not self.area.is_quad()), "F4")
         self._action(view, "Two views side by side", lambda: self.area.set_two_views(not self.area.two_views()),
                      "Ctrl+\\")
         fit_action = self._action(view, "Fit all", self.fit, "Ctrl+0")
@@ -552,22 +560,13 @@ class MainWindow(Workspaces, QMainWindow):
         self.update_environment_status()
 
     def update_environment_status(self) -> None:
-        env = self.doc.project.environment
         if self.download and self.download.isRunning():
             self.env_label.setText("Downloading elevation/buildings…")
             self.download_bar.show()
             return
         self.download_bar.hide()
-        imported = sum(b.source == "openstreetmap" for b in env.buildings)
-        origin = self.doc.project.project_meta.origin_wgs84
-        parts = [f"Elevation: {'loaded' if env.dem_geotiff_path else 'none'}", f"OSM buildings: {imported}"]
-        if origin is not None:
-            parts.insert(0, f"Altitude: {units.fmt(origin.alt_m, 5)}")
-        source = self.map_source()
-        if source:
-            parts.append(source.status())
-        self.env_label.setText(" | ".join(parts))
-        self.env_label.setToolTip(env.dem_geotiff_path or "")
+        source = self.map_source()  # only what is happening or went wrong, not what is already there
+        self.env_label.setText(source.status() if source and (source.pending or source.failed) else "")
 
     def _tile_arrived(self) -> None:
         self.update_environment_status()
@@ -745,7 +744,7 @@ class MainWindow(Workspaces, QMainWindow):
         return self.grid_box.value()
 
     def work_height(self) -> float:
-        return 0.0 if self.tool in ("building", "earthwork", "zone", "boundary", "fence", "pool", "tree", "pole", "downpipe", "box", "radial") \
+        return 0.0 if self.tool in ("building", "ridge", "earthwork", "zone", "boundary", "fence", "pool", "tree", "pole", "downpipe", "box", "radial") \
             else self.height_box.value()
 
     def set_tool(self, tool: str) -> None:
@@ -793,11 +792,58 @@ class MainWindow(Workspaces, QMainWindow):
             self._place_downpipe(xyz)
         elif tool in ("feed", "coil", "trap", "capacitor", "resistor", "source", "stub", "choke"):
             self._place_on_wire(canvas, tool, point, pos)
+        elif tool == "ridge" and canvas.projection != "plan":
+            self.doc.message.emit("Draw the roof ridge in the plan view")
         else:  # multi-click tools
             canvas.points.append(np.array(xyz))
             canvas.anchors_hit.append(anchor)
-            if tool in ("measure", "wire", "box") and len(canvas.points) == 2:
+            if tool in ("measure", "wire", "box", "ridge") and len(canvas.points) == 2:
                 self.finish(canvas)
+
+    def _draw_ridge(self, p, q) -> None:
+        middle = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+        building = next((b for b in self.doc.project.environment.buildings
+                         if contains(b.footprint_xy, *middle)), None)
+        if building is None:
+            self.doc.message.emit("Draw the ridge over a building")
+            return
+
+        def apply(project):
+            b = next(x for x in project.environment.buildings if x.id == building.id)
+            roof = b.roof
+            if roof.type not in ("gable", "shed"):
+                roof.type = "gable"
+            if (roof.ridge_height_m or 0.0) <= b.eave_height_m:
+                roof.ridge_height_m = b.eave_height_m + 2.0
+            for name, value in ridge_through(b, p, q).items():
+                setattr(roof, name, value)
+
+        if self.doc.edit(apply):
+            roof = next(x for x in self.doc.project.environment.buildings if x.id == building.id).roof
+            self.doc.message.emit(f"{roof.type.capitalize()} roof of {building.id}: ridge at "
+                                  f"{units.fmt(roof.ridge_height_m, 4)} (change the height in the building editor)")
+
+    def toggle_full_screen(self) -> None:
+        full = Qt.WindowState.WindowFullScreen
+        on = self.fullscreen_action.isChecked()
+        self.menuBar().setVisible(not on)
+        self.main_bar.setVisible(not on)
+        state = self.windowState()  # keeps "maximized", to come back to it
+        self.setWindowState(state | full if on else state & ~full)
+        if on:
+            self.doc.message.emit("Full screen: F11 shows the menus and the toolbar again")
+
+    def raise_node(self, point, z: float) -> bool:
+        """Set the height of the antenna node just drawn at ``point``, unless it joins several wires."""
+        antenna = self.doc.project.antenna
+        index = next((i for i, n in enumerate(antenna.nodes) if np.allclose(n.xyz, point, atol=2e-3)), None)
+        if index is None:
+            return False
+        node = antenna.nodes[index]
+        if sum(node.id in (c.from_, c.to) for c in antenna.conductors) != 1:
+            return False
+        xyz = (node.xyz[0], node.xyz[1], round(z, 3))
+        return self.doc.edit(lambda p: setattr(p.antenna.nodes[index], "xyz", xyz))
 
     def _place_downpipe(self, xyz) -> None:
         """A downpipe stands on a wall: click near one and it snaps to the nearest wall of the nearest building."""
@@ -953,6 +999,8 @@ class MainWindow(Workspaces, QMainWindow):
             eave = self._ask("Eave height (m)", 6.0)
             if eave is not None:
                 self._edit_and_select(lambda p: scene.add_building(p, [q[:2] for q in xyz], eave))
+        elif tool == "ridge" and len(points) == 2:
+            self._draw_ridge(xyz[0], xyz[1])
         elif tool == "zone" and len(points) >= 3:
             height = self._ask("Highest antenna point in this area, above ground (m)", 10.0)
             if height is not None:
@@ -1322,6 +1370,16 @@ class MainWindow(Workspaces, QMainWindow):
 
     def _views_changed(self) -> None:
         shown = self.area.shown()
+        drawing = [self.views[n] for n in ("plan", "front", "side")]
+        if self.area.is_quad() != drawing[0].linked():
+            if self.area.is_quad():
+                link(drawing)
+                QTimer.singleShot(0, drawing[0].fit)  # once the cells have their size
+                self.doc.message.emit("2D Drawing: place a wire point in Top, then click Front or Right on its "
+                                      "dotted line to set its height")
+            else:
+                unlink(drawing)
+            self.view3d.set_compact(self.area.is_quad())
         self.precision_bar.setVisible(any(n in self.area.names("draw") for n in shown))
         self.frequency.setVisible(bool(self.results) and any(n in self.area.names("results") for n in shown))
 
@@ -1513,10 +1571,7 @@ class MainWindow(Workspaces, QMainWindow):
                 layout.addWidget(ModelForm(model, lambda n, v, r=ref: self._commit(r, n, v), self._references(),
                                            exclude))
         layout.addStretch(1)
-        old = self.properties.takeWidget()
-        if old:
-            old.deleteLater()  # the editor that triggered the change may still be running
-        self.properties.setWidget(panel)
+        replace_form(self.properties, panel, tuple(self.doc.selection))
 
     def _commit(self, ref, name: str, value) -> None:
         def mutate(project):

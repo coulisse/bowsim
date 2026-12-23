@@ -1,4 +1,4 @@
-"""The single large working area: one view at a time, or two side by side, chosen from a view bar."""
+"""The single large working area: one view, two side by side, or the four views of 2D Drawing."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QToolButton,
@@ -32,6 +33,40 @@ class _Pane(QFrame):
         layout.addWidget(self.combo)
         layout.addWidget(self.stack, 1)
         self.setMinimumWidth(0)
+
+
+class _Cell(QFrame):
+    """One of the four views: its name, which enlarges it, and the view below."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(1)
+        self.title = QToolButton()
+        self.title.setAutoRaise(True)
+        self.title.setToolTip("Show only this view")
+        self.stack = QStackedWidget()
+        layout.addWidget(self.title)
+        layout.addWidget(self.stack, 1)
+
+
+class _Quad(QWidget):
+    """Four cells of the same size, whatever they hold (a grid layout follows their size hints)."""
+
+    GAP = 3
+
+    def __init__(self, cells: list[QWidget]) -> None:
+        super().__init__()
+        self.cells = cells
+        for cell in cells:
+            cell.setParent(self)
+
+    def resizeEvent(self, _event) -> None:
+        width, height = (self.width() - self.GAP) // 2, (self.height() - self.GAP) // 2
+        for i, cell in enumerate(self.cells):
+            cell.setGeometry((i % 2) * (width + self.GAP), (i // 2) * (height + self.GAP), width, height)
 
 
 class ViewArea(QWidget):
@@ -60,6 +95,9 @@ class ViewArea(QWidget):
         self.split_box = QCheckBox("Two views")
         self.split_box.setToolTip("Show a second view next to the first one; each pane then has its own chooser")
         self.bar.addWidget(self.split_box)
+        self.quad_box = QCheckBox("2D Drawing")
+        self.quad_box.setToolTip("Top, front, right and isometric views together, to draw in (F4)")
+        self.bar.addWidget(self.quad_box)
         layout.addLayout(self.bar)
         self.header = QVBoxLayout()  # notices placed above the views (stale results, ...)
         self.header.setContentsMargins(0, 0, 0, 0)
@@ -73,6 +111,16 @@ class ViewArea(QWidget):
             self.splitter.setStretchFactor(self.splitter.count() - 1, 1)
         self.splitter.setChildrenCollapsible(False)
         layout.addWidget(self.splitter, 1)
+        self.quad_names: tuple[str, ...] = ()  # top left, top right, bottom left, bottom right
+        self.quad_titles: tuple[str, ...] = ()
+        self.cells = [_Cell() for _ in range(4)]
+        self.quad = _Quad(self.cells)
+        self.quad.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        for i, cell in enumerate(self.cells):
+            cell.title.clicked.connect(lambda _=False, n=i: self.show_view(self.quad_names[n]))
+        self.quad.hide()
+        layout.addWidget(self.quad, 1)
+        self.quad_box.toggled.connect(self._quad_toggled)
         self.panes[1].hide()
         self.panes[0].combo.hide()
         self.panes[0].setFrameShape(QFrame.Shape.NoFrame)
@@ -90,7 +138,7 @@ class ViewArea(QWidget):
                 line.setFrameShape(QFrame.Shape.VLine)
                 line.setFrameShadow(QFrame.Shadow.Sunken)
                 self._separators[group] = line
-                self.bar.insertWidget(self.bar.count() - 3, line)
+                self.add_to_bar(line)
             self._group_names.append(group)
         button = QToolButton()
         button.setText(title)
@@ -101,7 +149,7 @@ class ViewArea(QWidget):
         button.clicked.connect(lambda _=False, n=name: self.show_view(n))
         self._buttons_group.addButton(button)
         self._buttons[name] = button
-        self.bar.insertWidget(self.bar.count() - 3, button)
+        self.add_to_bar(button)
         self._views[name] = (title, widget, group)
         # Part of the window from the start: adding the OpenGL view later makes Qt close and recreate the window.
         widget.setParent(self)
@@ -115,6 +163,10 @@ class ViewArea(QWidget):
         elif not self.secondary:
             self.secondary = name
         self._place()
+
+    def add_to_bar(self, widget: QWidget) -> None:
+        """Put a widget after the view buttons, before the space that precedes the layout boxes."""
+        self.bar.insertWidget(self.bar.indexOf(self.split_box) - 1, widget)
 
     def names(self, group: str | None = None) -> list[str]:
         return [n for n, (_, _, g) in self._views.items() if group is None or g == group]
@@ -166,6 +218,13 @@ class ViewArea(QWidget):
 
     # --- choosing ---------------------------------------------------------
     def show_view(self, name: str) -> None:
+        if name in self._views and self.is_quad():  # one view out of the four
+            self.primary = name if name != self.primary else self.primary
+            if name == self.secondary:
+                self.secondary = next(n for n in self._views if n != name)
+            self._buttons[name].setChecked(True)
+            self.quad_box.setChecked(False)
+            return
         if name not in self._views or name == self.primary:
             self._buttons[name].setChecked(True)
             return
@@ -184,7 +243,22 @@ class ViewArea(QWidget):
         self.secondary = name
         self._place()
 
+    def is_quad(self) -> bool:
+        return self.quad_box.isChecked()
+
+    def set_quad(self, on: bool) -> None:
+        self.quad_box.setChecked(on)
+
+    def _quad_toggled(self, on: bool) -> None:
+        if on:
+            self.split_box.setChecked(False)
+        self.splitter.setVisible(not on)
+        self.quad.setVisible(on)
+        self._place()
+
     def _split_toggled(self, on: bool) -> None:
+        if on:
+            self.quad_box.setChecked(False)
         self.panes[1].setVisible(on)
         self.panes[0].combo.setVisible(on)
         self.panes[0].setFrameShape(QFrame.Shape.StyledPanel if on else QFrame.Shape.NoFrame)
@@ -197,10 +271,34 @@ class ViewArea(QWidget):
         self.split_box.setChecked(on)
 
     def shown(self) -> list[str]:
+        if self.is_quad():
+            return list(self.quad_names)
         return [self.primary, self.secondary] if self.two_views() else [self.primary]
 
     def _place(self) -> None:
         if not self.primary:
+            return
+        in_quad = self.quad_names if self.is_quad() else ()
+        for cell in self.cells:  # take the views back first: one widget cannot be in two places
+            for index in reversed(range(cell.stack.count())):
+                other = cell.stack.widget(index)
+                cell.stack.removeWidget(other)
+                other.setParent(self)
+                other.hide()
+        if in_quad:
+            for stack in self.stacks:
+                for index in reversed(range(stack.count())):
+                    other = stack.widget(index)
+                    stack.removeWidget(other)
+                    other.setParent(self)
+                    other.hide()
+            for cell, name, title in zip(self.cells, in_quad, self.quad_titles, strict=True):
+                widget = self._views[name][1]
+                cell.title.setText(title)
+                cell.stack.addWidget(widget)
+                widget.show()
+            self._sync_choosers()
+            self.changed.emit()
             return
         for stack, name in ((self.stacks[0], self.primary),
                             (self.stacks[1], self.secondary if self.two_views() else "")):

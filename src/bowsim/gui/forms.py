@@ -7,7 +7,7 @@ import types
 from typing import Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -133,6 +133,23 @@ class PointTable(QWidget):
     def value(self) -> list[list[float]]:
         return [[stored(float(self.table.item(r, c).text()), self.kinds[c]) for c in range(self.table.columnCount())]
                 for r in range(self.table.rowCount())]
+
+
+def replace_form(scroll, widget: QWidget, shown) -> None:
+    """Put ``widget`` in the scroll area; while the same thing is ``shown``, stay where the user was.
+
+    A form is rebuilt after every change: jumping back to the top would move the field away from the pointer.
+    """
+    bar = scroll.verticalScrollBar()
+    position = bar.value() if scroll.property("shown") == str(shown) else 0
+    old = scroll.takeWidget()
+    if old:
+        old.deleteLater()  # the editor that sent the change may still be running
+    scroll.setWidget(widget)
+    scroll.setProperty("shown", str(shown))
+    widget.adjustSize()
+    bar.setValue(position)
+    QTimer.singleShot(0, widget, lambda: bar.setValue(position))  # once the layout knows its height
 
 
 class ModelForm(QWidget):

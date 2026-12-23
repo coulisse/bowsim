@@ -201,3 +201,14 @@ def test_very_short_walls_give_a_geometry_nec_accepts(project):
     model = mesh(project, 3.65, "balanced")
     make_engine().run(write_deck(model, 3.65, project.environment.ground_type, PatternGrid(10), "test"))
     assert any("merged" in text for text in model.assumptions)
+
+
+def test_the_roof_is_turned_on_its_own_and_with_the_house(editor):
+    editor.commit(editor.building().model_copy(update={"roof": Roof(type="gable", ridge_height_m=9.0)}))
+
+    editor.buttons["Turn roof left"].click()
+    assert editor.building().roof.ridge_angle_deg == 5.0
+    editor.buttons["Rotate left"].click()
+    assert editor.building().roof.ridge_angle_deg == 10.0
+    editor.buttons["Roof along walls"].click()
+    assert editor.building().roof.ridge_angle_deg in (5.0, -85.0, 95.0)

@@ -9,6 +9,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -17,9 +18,10 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 
+from bowsim.core_em.roof import ridge_along_walls, turn
 from bowsim.gui import items as scene
 from bowsim.gui import theme
-from bowsim.gui.forms import ModelForm
+from bowsim.gui.forms import ModelForm, replace_form
 from bowsim.gui.unitspin import LengthSpin
 from bowsim.gui.view3d import building_mesh, feature_mesh, map_texture
 from bowsim.schema import footprint as fp
@@ -98,8 +100,16 @@ class BuildingEditor(QDialog):
         layout = QHBoxLayout(self)
         left = QVBoxLayout()
         layout.addLayout(left, 1)
-        bars = (QHBoxLayout(), QHBoxLayout())
+        bars = (QHBoxLayout(), QHBoxLayout(), QHBoxLayout())
         self.buttons: dict[str, QPushButton] = {}
+        self.ridge_angle = QDoubleSpinBox()
+        self.ridge_angle.setRange(-180.0, 180.0)
+        self.ridge_angle.setDecimals(1)
+        self.ridge_angle.setPrefix("Ridge ")
+        self.ridge_angle.setSuffix("°")
+        self.ridge_angle.setKeyboardTracking(False)  # a typed angle is applied when complete
+        self.ridge_angle.setToolTip("Direction of the ridge, turned from its axis (counter-clockwise)")
+        self.ridge_angle.valueChanged.connect(self.set_ridge_angle)
         self.depth = LengthSpin()
         self.depth.setDecimals(3)
         self.depth.setRange(0.5, 100.0)
@@ -113,7 +123,9 @@ class BuildingEditor(QDialog):
                  ("Add balcony", lambda: self.add_accessory("balcony")),
                  ("Add grille", lambda: self.add_accessory("grille")),
                  ("Undo", self.doc.undo), ("Redo", self.doc.redo), ("Top view", lambda: self.view("top")),
-                 ("3D view", lambda: self.view("iso")))), strict=True):
+                 ("3D view", lambda: self.view("iso"))),
+                (("Turn roof left", lambda: self.turn_roof(5)), ("Turn roof right", lambda: self.turn_roof(-5)),
+                 ("Roof along walls", self.align_roof))), strict=True):
             for text, slot in names:
                 button = self.buttons[text] = QPushButton(text)
                 button.setAutoDefault(False)
@@ -121,6 +133,8 @@ class BuildingEditor(QDialog):
                 bar.addWidget(button)
                 if text == "Add body":
                     bar.addWidget(self.depth)
+                if text == "Turn roof right":
+                    bar.addWidget(self.ridge_angle)
             bar.addStretch(1)
             left.addLayout(bar)
         self.plotter = QtInteractor(self)
@@ -288,7 +302,34 @@ class BuildingEditor(QDialog):
         self._change_outline(fp.bounding_rectangle)
 
     def rotate(self, angle: float) -> None:
-        self._change_outline(lambda p: fp.rotate(p, angle))
+        b = self.building()
+        if b is None:
+            return
+        try:
+            outline = fp.rotate(b.footprint_xy, angle)
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        roof = b.roof.model_copy(update={"ridge_angle_deg": turn(b.roof.ridge_angle_deg + angle)})
+        self.commit(b.model_copy(update={"footprint_xy": outline, "roof": roof}, deep=True))
+
+    def turn_roof(self, angle: float) -> None:
+        self._set_ridge_angle(lambda b: turn(b.roof.ridge_angle_deg + angle))
+
+    def align_roof(self) -> None:
+        self._set_ridge_angle(ridge_along_walls, ridge_offset_m=0.0)
+
+    def set_ridge_angle(self, angle: float) -> None:
+        b = self.building()
+        if b is not None and round(angle, 1) != round(b.roof.ridge_angle_deg, 1):
+            self._set_ridge_angle(lambda _: angle)
+
+    def _set_ridge_angle(self, angle_of, **also) -> None:
+        b = self.building()
+        if b is None:
+            return
+        roof = b.roof.model_copy(update={"ridge_angle_deg": angle_of(b), **also})
+        self.commit(b.model_copy(update={"roof": roof}, deep=True))
 
     def _append(self, make_outline, like: Building | None) -> None:
         identifier = scene.next_id("building_", [b.id for b in self.doc.project.environment.buildings])
@@ -330,9 +371,6 @@ class BuildingEditor(QDialog):
     def refresh(self) -> None:
         b = self.building()
         self.setWindowTitle(f"Edit building {b.id}{' - my house' if b.is_host else ''}" if b else "Edit building")
-        old = self.scroll.takeWidget()
-        if old:
-            old.deleteLater()  # the form that sent the change may still be running
         feature = next((f for f in self.accessories() if f.id == self.feature_id), None)
         self.feature_id = feature.id if feature else None
         self.part.clear()
@@ -342,9 +380,9 @@ class BuildingEditor(QDialog):
         self.part.setCurrentIndex(max(0, self.part.findData(self.feature_id)))
         self.delete_part.setEnabled(feature is not None)
         if b:
-            self.scroll.setWidget(
-                ModelForm(feature, self.commit_feature, {}, exclude=("id", "type", "building_id")) if feature
-                else ModelForm(b, self.commit_field, {}, exclude=("id",)))
+            form = (ModelForm(feature, self.commit_feature, {}, exclude=("id", "type", "building_id")) if feature
+                    else ModelForm(b, self.commit_field, {}, exclude=("id",)))
+            replace_form(self.scroll, form, (b.id, self.feature_id))
             for button in self.scroll.widget().findChildren(QPushButton):
                 button.setAutoDefault(False)  # Enter in a field must not press "Add row"
             if self.corner is not None and self.corner >= len(b.footprint_xy):
@@ -352,6 +390,14 @@ class BuildingEditor(QDialog):
             if b.roof.type == "hip" and len(b.footprint_xy) != 4:
                 self.status.setText("A hip roof needs 4 corners: use Make rectangular, or build the house from "
                                     "rectangles with Add body")
+        elif old := self.scroll.takeWidget():
+            old.deleteLater()
+        self.ridge_angle.setEnabled(b is not None and b.roof.type != "flat")
+        self.ridge_angle.blockSignals(True)
+        self.ridge_angle.setValue(b.roof.ridge_angle_deg if b else 0.0)
+        self.ridge_angle.blockSignals(False)
+        for name in ("Turn roof left", "Turn roof right", "Roof along walls"):
+            self.buttons[name].setEnabled(b is not None and b.roof.type != "flat")
         for name in ("Add corner", "Remove corner", "Make rectangular", "Rotate left", "Rotate right", "Add body",
                      "Delete building", "Add balcony", "Add grille"):
             self.buttons[name].setEnabled(b is not None)

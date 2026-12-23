@@ -91,8 +91,6 @@ def make_dem_station(window, tmp_path, height=lambda x, y: 0 * x):
 def test_station_altitude_comes_from_the_elevation_data_and_stays_editable(window, qtbot, tmp_path, monkeypatch):
     make_dem_station(window, tmp_path)
     qtbot.waitUntil(lambda: window.doc.project.project_meta.origin_wgs84.alt_m == pytest.approx(200.0, abs=0.1))
-    window.update_environment_status()
-    assert "Altitude: 200 m" in window.env_label.text()
 
     class Typed(environment.AltitudeDialog):
         def exec(self):

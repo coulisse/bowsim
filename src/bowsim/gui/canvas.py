@@ -51,15 +51,38 @@ def ridge_edges(b, edges: list[np.ndarray]) -> list[np.ndarray]:
     return [e for e in edges if np.allclose(e[:, 2], b.roof.ridge_height_m, atol=1e-3)]
 
 
+class Camera:
+    """What a canvas looks at and what is being drawn on it; linked canvases share one."""
+
+    def __init__(self, canvas: Canvas, focus=(0.0, 0.0, 8.0), scale: float = 14.0) -> None:
+        self.canvases = [canvas]
+        self.focus, self.scale = np.array(focus, float), scale
+        self.points: list[np.ndarray] = []  # points of the drawing in progress
+        self.anchors_hit: list[str | None] = []
+        self.cursor: tuple[str, np.ndarray] | None = None  # (projection, point) under the pointer
+        self.pending: np.ndarray | None = None  # a point just placed in plan, waiting for its height
+
+
+def link(canvases: list[Canvas]) -> None:
+    """Make the views of one drawing move together and share the drawing in progress."""
+    camera = Camera(canvases[0])
+    camera.canvases = canvases
+    for canvas in canvases:
+        canvas.camera = camera
+
+
+def unlink(canvases: list[Canvas]) -> None:
+    for canvas in canvases:
+        canvas.camera = Camera(canvas, canvas.camera.focus, canvas.camera.scale)
+
+
 class Canvas(QWidget):
     cursor_moved = Signal(str)
 
     def __init__(self, document: Document, window, projection: str) -> None:
         super().__init__()
         self.doc, self.window_, self.projection = document, window, projection
-        self.scale, self.centre = 14.0, np.array([0.0, 0.0 if projection == "plan" else 8.0])
-        self.points: list[np.ndarray] = []  # points of the drawing in progress
-        self.anchors_hit: list[str | None] = []
+        self.camera = Camera(self)
         self.hover: np.ndarray | None = None
         self.drag = None  # (ref, vertex index, preview position, anchor id)
         self.pan_from = None
@@ -70,6 +93,46 @@ class Canvas(QWidget):
         self.setMinimumSize(250, 180)
         for signal in (document.changed, document.selection_changed, document.layers_changed):
             signal.connect(self.update)
+
+    # --- shared state ----------------------------------------------------
+    @property
+    def scale(self) -> float:
+        return self.camera.scale
+
+    @scale.setter
+    def scale(self, value: float) -> None:
+        self.camera.scale = value
+
+    @property
+    def centre(self) -> np.ndarray:
+        return self.camera.focus[list(AXES[self.projection])]  # a copy: assign to move
+
+    @centre.setter
+    def centre(self, value) -> None:
+        self.camera.focus[list(AXES[self.projection])] = value
+
+    @property
+    def points(self) -> list[np.ndarray]:
+        return self.camera.points
+
+    @points.setter
+    def points(self, value: list[np.ndarray]) -> None:
+        self.camera.points = value
+
+    @property
+    def anchors_hit(self) -> list[str | None]:
+        return self.camera.anchors_hit
+
+    @anchors_hit.setter
+    def anchors_hit(self, value: list[str | None]) -> None:
+        self.camera.anchors_hit = value
+
+    def linked(self) -> bool:
+        return len(self.camera.canvases) > 1
+
+    def _repaint(self) -> None:
+        for canvas in self.camera.canvases:
+            canvas.update()
 
     # --- coordinates -----------------------------------------------------
     def to_screen(self, xyz) -> QPointF:
@@ -186,6 +249,8 @@ class Canvas(QWidget):
             if selected or house or not _imported(item):  # hundreds of imported names would hide the map
                 self._label(painter, item, mechanics, selected)
         self._preview(painter)
+        self._crosshair(painter)
+        self._axes(painter)
         painter.setPen(QColor(self._colours().text))
         _h, _v = AXES[self.projection]
         painter.drawText(8, 16, {"plan": "Plan (X East, Y North)", "front": "Front elevation (X East, Z up)",
@@ -292,6 +357,32 @@ class Canvas(QWidget):
                 else:
                     y = self.height() / 2 - (value - self.centre[1]) * self.scale
                     painter.drawLine(QPointF(0, y), QPointF(self.width(), y))
+
+    def _axes(self, painter) -> None:
+        """The two axes of the view in its corner, as drawing programs show them."""
+        if not self.linked():
+            return
+        h, v = AXES[self.projection]
+        x, y, length = 14, self.height() - 14, 34
+        painter.setPen(QPen(QColor(self._colours().text), 1.5))
+        painter.drawRect(QRectF(x - 3, y - 3, 6, 6))
+        painter.drawLine(x, y, x + length, y)
+        painter.drawLine(x, y, x, y - length)
+        painter.drawText(x + length + 4, y + 4, "XYZ"[h])
+        painter.drawText(x - 4, y - length - 5, "XYZ"[v])
+
+    def _crosshair(self, painter) -> None:
+        """A cross through the whole view at the pointer; a linked view shows the line it can tell."""
+        if self.camera.cursor is None:
+            return
+        source, point = self.camera.cursor
+        h, v = AXES[self.projection]
+        at = self.to_screen(point)
+        painter.setPen(QPen(QColor("#2962ff"), 1, Qt.PenStyle.DotLine))
+        if h in AXES[source]:
+            painter.drawLine(QPointF(at.x(), 0), QPointF(at.x(), self.height()))
+        if v in AXES[source]:
+            painter.drawLine(QPointF(0, at.y()), QPointF(self.width(), at.y()))
 
     def _preview(self, painter) -> None:
         painter.setPen(QPen(QColor("#2962ff"), 2, Qt.PenStyle.DashLine))
@@ -401,10 +492,32 @@ class Canvas(QWidget):
                 self.doc.select(item.ref)
             if index is not None and item.draggable:
                 self.drag = (item.ref, index, item.points[index].copy(), None, pos, False)
-        else:
-            point, anchor = self.snap(pos)
+        elif not self._set_height(pos):
+            point, anchor = self.snap(pos, self._drawing_base())
+            # in plan a point takes the working height, unless it snapped onto something that has its own
+            fresh = (self.projection == "plan" and self.window_.tool in ("wire", "cable") and anchor is None
+                     and abs(point[2] - self.window_.work_height()) < 1e-6)
             self.window_.click(self, point, anchor, pos)
-        self.update()
+            self.camera.pending = np.round(point, 3) if fresh else None
+        self._repaint()
+
+    def _drawing_base(self) -> np.ndarray | None:
+        """An elevation keeps the coordinate it cannot show from the previous point."""
+        return self.points[-1] if self.points and self.projection != "plan" else None
+
+    def _set_height(self, pos: QPointF) -> bool:
+        """A click in an elevation above or below the point just placed in plan sets its height."""
+        point = self.camera.pending
+        if (point is None or not self.linked() or self.projection == "plan"
+                or self.window_.tool not in ("wire", "cable") or abs(self.to_screen(point).x() - pos.x()) > PIXELS):
+            return False
+        self.camera.pending = None
+        raised = point.copy()
+        raised[2] = self.snap(pos, point)[0][2]
+        if self.points and np.allclose(self.points[-1], point):
+            self.points[-1], self.anchors_hit[-1] = raised, None
+            return True
+        return self.window_.raise_node(point, float(raised[2]))
 
     def mouseMoveEvent(self, event) -> None:
         pos = event.position()
@@ -418,10 +531,15 @@ class Canvas(QWidget):
                 base = next(i for i in self.visible_items() if i.ref == ref).points[index]
                 point, anchor = self.snap(pos, base, ignore=ref)
                 self.drag = (ref, index, point, anchor, origin, True)
-        self.hover = self.snap(pos)[0]
+        self.hover = self.snap(pos, self._drawing_base())[0]
+        self.camera.cursor = (self.projection, self.hover)
         h, v = AXES[self.projection]
         self.cursor_moved.emit(f"{'XYZ'[h]} = {units.fmt(self.hover[h], 4)}   {'XYZ'[v]} = {units.fmt(self.hover[v], 4)}")
-        self.update()
+        self._repaint()
+
+    def leaveEvent(self, _event) -> None:
+        self.hover = self.camera.cursor = None
+        self._repaint()
 
     def mouseReleaseEvent(self, event) -> None:
         self.pan_from = None
@@ -469,8 +587,8 @@ class Canvas(QWidget):
             self.window_.finish(self)
 
     def cancel(self) -> None:
-        self.points, self.anchors_hit, self.drag = [], [], None
-        self.update()
+        self.points, self.anchors_hit, self.drag, self.camera.pending = [], [], None, None
+        self._repaint()
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -487,18 +605,19 @@ class Canvas(QWidget):
         after = self.to_world(event.position())
         h, v = AXES[self.projection]
         self.centre += before[[h, v]] - after[[h, v]]
-        self.update()
+        self._repaint()
 
     def fit(self, skip: tuple[str, ...] = ()) -> None:
         """Frame the drawing; ``skip`` names kinds of object that do not count, however large they are."""
         items = [i for i in self.visible_items() if i.ref[0] not in skip]
         own = [i for i in items if not _imported(i)] or items  # frame the station, not the whole import
-        points = [p for i in own for p in self.outline(i)]
+        points = [p for c in self.camera.canvases for i in own for p in c.outline(i)]
         if points:
-            h, v = AXES[self.projection]
-            a = np.array(points)[:, [h, v]]
-            low, high = a.min(axis=0), a.max(axis=0)
-            self.centre = (low + high) / 2
+            low, high = np.min(points, axis=0), np.max(points, axis=0)
             span = np.maximum(high - low, 40) * 1.25  # never frame just a point
-            self.scale = float(min(max(self.width(), 250) / span[0], max(self.height(), 180) / span[1]))
-        self.update()
+            self.camera.focus = (low + high) / 2
+            # linked views share one scale: the one that lets the drawing fit in every one of them
+            self.scale = float(min(min(max(c.width(), 250) / span[AXES[c.projection][0]],
+                                       max(c.height(), 180) / span[AXES[c.projection][1]])
+                                   for c in self.camera.canvases))
+        self._repaint()

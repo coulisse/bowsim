@@ -14,7 +14,7 @@ NAMES = {
     "simulate": "mdi6.play-circle", "fit": "mdi6.fit-to-screen",
     # drawing tools
     "select": "mdi6.cursor-default", "measure": "mdi6.ruler", "origin": "mdi6.crosshairs-gps",
-    "shack": "mdi6.radio-handheld", "building": "mdi6.home", "pv": "mdi6.solar-panel", "downpipe": "mdi6.pipe",
+    "shack": "mdi6.radio-handheld", "building": "mdi6.home", "ridge": "mdi6.home-roof", "pv": "mdi6.solar-panel", "downpipe": "mdi6.pipe",
     "fence": "mdi6.fence", "pool": "mdi6.pool", "earthwork": "mdi6.terrain", "tree": "mdi6.tree",
     "pole": "mdi6.flag-variant", "overhead_line": "mdi6.transmission-tower", "box": "mdi6.cube-off-outline",
     "anchor": "mdi6.anchor", "zone": "mdi6.vector-square", "boundary": "mdi6.vector-polygon",

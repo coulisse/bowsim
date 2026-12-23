@@ -9,8 +9,43 @@ import numpy as np
 from bowsim.schema.models import Building
 
 
+def ridge_base_deg(b: Building) -> float:
+    return 0.0 if b.roof.ridge_axis == "X" else 90.0
+
+
+def turn(angle: float) -> float:
+    """An angle in [-180, 180)."""
+    return (angle + 180.0) % 360.0 - 180.0
+
+
+def ridge_along_walls(b: Building) -> float:
+    """``ridge_angle_deg`` that lays the ridge along the longest wall; across it if it already lies along."""
+    fp = np.array(b.footprint_xy, float)
+    sides = np.roll(fp, -1, axis=0) - fp
+    x, y = sides[int(np.linalg.norm(sides, axis=1).argmax())]
+    angle = (np.degrees(np.arctan2(y, x)) - ridge_base_deg(b) + 90.0) % 180.0 - 90.0  # a ridge is a line
+    if abs(angle - b.roof.ridge_angle_deg) < 0.1:
+        angle = turn(angle + 90.0)
+    return round(float(angle), 1)
+
+
+def ridge_through(b: Building, p, q) -> dict:
+    """The roof settings that put the ridge on the line from p to q; on a shed roof that is the high side."""
+    p, q = np.asarray(p, float)[:2], np.asarray(q, float)[:2]
+    dx, dy = q - p
+    angle = turn(float(np.degrees(np.arctan2(dy, dx))) - ridge_base_deg(b))
+    angle = (angle + 90.0) % 180.0 - 90.0  # a ridge is a line
+    plain = b.model_copy(deep=True)
+    plain.roof.ridge_angle_deg, plain.roof.ridge_offset_m, plain.roof.type = angle, 0.0, "gable"
+    offset = float(PitchedRoof(plain).t((p + q) / 2)[0])
+    if b.roof.type == "shed":
+        return {"ridge_angle_deg": round(turn(angle + 180.0) if offset < 0 else angle, 1), "ridge_offset_m": 0.0}
+    return {"ridge_angle_deg": round(angle, 1), "ridge_offset_m": round(offset, 2)}
+
+
 class PitchedRoof:
-    """The ridge runs along X or Y (``ridge_axis``) through the middle of the footprint.
+    """The ridge runs along X or Y (``ridge_axis``), turned by ``ridge_angle_deg``, through the middle of the footprint,
+    or ``ridge_offset_m`` beside it for a gable: each slope then reaches the eave on its own side.
 
     ``t`` is the horizontal distance from the middle of the footprint across the ridge.
     """
@@ -18,10 +53,17 @@ class PitchedRoof:
     def __init__(self, b: Building) -> None:
         fp = np.array(b.footprint_xy, float)
         self.eave, self.ridge = b.eave_height_m, b.roof.ridge_height_m
-        self.along = np.array([1.0, 0.0]) if b.roof.ridge_axis == "X" else np.array([0.0, 1.0])
+        angle = np.radians(ridge_base_deg(b) + b.roof.ridge_angle_deg)
+        self.along = np.array([np.cos(angle), np.sin(angle)])
         self.across = np.array([-self.along[1], self.along[0]])
-        self.centre = (fp.min(axis=0) + fp.max(axis=0)) / 2
+        frame = np.array([self.along, self.across])
+        turned = fp @ frame.T
+        self.centre = (turned.min(axis=0) + turned.max(axis=0)) / 2 @ frame
         self.shed = b.roof.type == "shed"
+        if not self.shed:
+            reach = np.abs(self.t(fp)).max()
+            limit = max(reach - 0.1, 0.0)  # a ridge on the outline leaves no second slope
+            self.centre = self.centre + self.across * np.clip(b.roof.ridge_offset_m, -limit, limit)
         t = self.t(fp)
         self.low, self.high = t.min(), t.max()
 
@@ -33,7 +75,7 @@ class PitchedRoof:
         if self.shed:
             rise = (t - self.low) / ((self.high - self.low) or 1.0)
         else:
-            rise = 1 - np.abs(t) / (max(abs(self.low), abs(self.high)) or 1.0)
+            rise = 1 - np.where(t > 0, t / (self.high or 1.0), t / (self.low or -1.0))
         return self.eave + (self.ridge - self.eave) * rise
 
 
@@ -86,8 +128,8 @@ def roof_grid(b: Building, footprint: list[np.ndarray], counts: list[int], spaci
     else:
         t_lines = np.concatenate((_lines(roof.low, 0, spacing)[:-1], _lines(0, roof.high, spacing)))
     # lines of constant s, then of constant t, clipped to the footprint
-    for fixed, direction, normal, stops in ((s_lines, roof.across, roof.along, t_lines),
-                                            (t_lines, roof.along, roof.across, s_lines)):
+    for fixed, direction, normal, stops, at_fixed_s in ((s_lines, roof.across, roof.along, t_lines, True),
+                                                        (t_lines, roof.along, roof.across, s_lines, False)):
         for value in fixed:
             origin = roof.centre + normal * value
             a, c = (fp - origin) @ normal, (np.roll(fp, -1, axis=0) - origin) @ normal
@@ -100,7 +142,9 @@ def roof_grid(b: Building, footprint: list[np.ndarray], counts: list[int], spaci
                 for hit in (enter, leave):
                     point = origin + direction * hit
                     ends.append(outline[np.linalg.norm(outline - point, axis=1).argmin()])
-                inner = [origin + direction * v for v in stops if enter < v < leave]
+                # One formula for a crossing, whichever line it is met on: two computations can round 1 mm apart.
+                inner = [roof.centre + roof.along * (value if at_fixed_s else v)
+                         + roof.across * (v if at_fixed_s else value) for v in stops if enter < v < leave]
                 chain = [ends[0], *(p for p in inner if to_outline(p)[0] > clearance), ends[1]]
                 for p, q in pairwise(chain):
                     length = np.linalg.norm(q - p)
@@ -112,7 +156,13 @@ def roof_grid(b: Building, footprint: list[np.ndarray], counts: list[int], spaci
                     if not beside and _inside(middle, fp):
                         edges.append((p, q))
 
+    on_walls = {tuple(q) for q in outline}
+
     def lift(p: np.ndarray) -> np.ndarray:
-        return np.array([*p, roof.height(p)[0]])
+        z = roof.height(p)[0]
+        # An outline node just above the eave would lie inside the wire of the wall below it: it joins it instead.
+        if tuple(p) in on_walls and z - roof.eave < clearance / 2:
+            z = roof.eave
+        return np.array([*p, z])
 
     return [(lift(p), lift(q)) for p, q in edges]

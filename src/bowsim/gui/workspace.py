@@ -18,10 +18,10 @@ from bowsim.schema.models import Project
 from bowsim.schema.station import Library, Station, read_station
 
 STATION_FILES = "BowSim stations (*.bws *.json);;All files (*)"
-STATION_TOOLS = {"earthwork", "origin", "zone", "boundary", "building", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "anchor", "box", "shack"}
-ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "capacitor", "resistor", "source", "stub", "choke", "radial"}
-STATION_LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "station")
-ANTENNA_LAYERS = ("antenna", "cable")
+STATION_TOOLS = {"earthwork", "origin", "zone", "boundary", "building", "ridge", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "box", "shack"}
+ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "capacitor", "resistor", "source", "stub", "choke", "radial", "anchor"}
+STATION_LAYERS = ("buildings", "obstacles", "forbidden", "station")
+ANTENNA_LAYERS = ("antenna", "cable", "anchors")
 
 
 def blank_station_project(station: Station) -> Project:

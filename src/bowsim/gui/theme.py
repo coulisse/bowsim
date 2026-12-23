@@ -58,19 +58,30 @@ def apply_matplotlib() -> None:
             "legend.facecolor": c.chart_background, "legend.edgecolor": c.chart_grid})
 
 
-def dark_palette() -> QPalette:
+ROLES = ("Window", "WindowText", "Base", "AlternateBase", "Text", "Button", "ButtonText", "ToolTipBase",
+         "ToolTipText", "BrightText", "Highlight", "HighlightedText", "Link", "PlaceholderText")
+DARK_PALETTE = ("#2b2d30", "#e6e6e6", "#1e1f22", "#2b2d30", "#e6e6e6", "#3c3f41", "#e6e6e6", "#3c3f41", "#e6e6e6",
+                "#ff5252", "#2f65ca", "#ffffff", "#6ea8fe", "#8a8d91", "#777b80")
+LIGHT_PALETTE = ("#efefef", "#212121", "#ffffff", "#f7f7f7", "#212121", "#efefef", "#212121", "#ffffdc", "#212121",
+                 "#c62828", "#2f65ca", "#ffffff", "#1a5fb4", "#767676", "#9e9e9e")
+
+
+def _palette(colours: tuple[str, ...]) -> QPalette:
+    """Every role is set: what Qt calls its standard palette follows the system, also when that is dark."""
     palette = QPalette()
-    for role, colour in ((QPalette.ColorRole.Window, "#2b2d30"), (QPalette.ColorRole.WindowText, "#e6e6e6"),
-                         (QPalette.ColorRole.Base, "#1e1f22"), (QPalette.ColorRole.AlternateBase, "#2b2d30"),
-                         (QPalette.ColorRole.Text, "#e6e6e6"), (QPalette.ColorRole.Button, "#3c3f41"),
-                         (QPalette.ColorRole.ButtonText, "#e6e6e6"), (QPalette.ColorRole.ToolTipBase, "#3c3f41"),
-                         (QPalette.ColorRole.ToolTipText, "#e6e6e6"), (QPalette.ColorRole.BrightText, "#ff5252"),
-                         (QPalette.ColorRole.Highlight, "#2f65ca"), (QPalette.ColorRole.HighlightedText, "#ffffff"),
-                         (QPalette.ColorRole.Link, "#6ea8fe"), (QPalette.ColorRole.PlaceholderText, "#8a8d91")):
-        palette.setColor(role, QColor(colour))
+    for role, colour in zip(ROLES, colours, strict=False):
+        palette.setColor(getattr(QPalette.ColorRole, role), QColor(colour))
     for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#777b80"))
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(colours[len(ROLES)]))
     return palette
+
+
+def dark_palette() -> QPalette:
+    return _palette(DARK_PALETTE)
+
+
+def light_palette() -> QPalette:
+    return _palette(LIGHT_PALETTE)
 
 
 def apply(new_mode: str) -> None:
@@ -86,6 +97,5 @@ def apply(new_mode: str) -> None:
             app.setPalette(_system[1])
         else:
             app.setStyle(QStyleFactory.create("Fusion"))
-            fusion = app.style().standardPalette()
-            app.setPalette(dark_palette() if _mode == "dark" else fusion)
+            app.setPalette(dark_palette() if _mode == "dark" else light_palette())
     apply_matplotlib()

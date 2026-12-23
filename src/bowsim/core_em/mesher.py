@@ -453,7 +453,7 @@ def _building(model: WireModel, b: Building, spacing: float, radius_limit: float
         if b.roof.type == "hip" or (b.roof.type == "flat" and n != 4):
             model.excluded.append({"id": f"{b.id}/roof", "reason": f"{b.roof.type} roof on a {n}-sided footprint "
                                    "is not supported by the mesher (only gable and shed, or flat on four corners)"})
-        elif b.roof.type == "shed" or (pitched and n != 4):
+        elif b.roof.type == "shed" or (pitched and (n != 4 or b.roof.ridge_angle_deg or b.roof.ridge_offset_m)):
             for p, q in roof_grid(b, fp, counts, spacing, 2 * metal_radius):
                 grid.edge(p, q, metal_radius, sigma)
             parts.append("roof")

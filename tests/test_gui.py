@@ -283,7 +283,7 @@ def test_download_applies_terrain_and_buildings(qtbot, window, monkeypatch, tmp_
     assert window.doc.project.environment.buildings[-1].estimated == ["material"]
     assert window.dem() is not None
     qtbot.waitUntil(lambda: window.download_bar.isHidden(), timeout=5000)
-    assert window.env_label.text() == "Altitude: 0 m | Elevation: loaded | OSM buildings: 1"
+    assert window.env_label.text() == ""
     window.view3d.refresh()
     assert window.view3d.actors["ground"].GetMapper().GetInput().bounds[5] > 1  # not a flat plane
     window.view3d.extent.setCurrentIndex(window.view3d.extent.findData(3000.0))

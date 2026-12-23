@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from bowsim.core_em.mesher import mesh
+from bowsim.core_em.roof import PitchedRoof, ridge_along_walls, ridge_through
 from bowsim.core_em.validator import check_model
 from bowsim.schema.models import Project
 
@@ -52,3 +53,64 @@ def test_hip_roof_is_listed_as_excluded():
     model = mesh(make("hip"), 7.1)
 
     assert [e for e in model.excluded if e["id"] == "house/roof"]
+
+
+def test_the_ridge_can_follow_the_walls_of_a_turned_house():
+    rectangle = [[0, 0], [10, 0], [10, 6], [0, 6]]
+    project = make("gable", rectangle, angle=0.3)
+    b = project.environment.buildings[0]
+
+    b.roof.ridge_angle_deg = ridge_along_walls(b)
+
+    assert b.roof.ridge_angle_deg == pytest.approx(np.degrees(0.3), abs=0.1)
+    roof = PitchedRoof(b)
+    fp = np.array(b.footprint_xy)
+    assert roof.height((fp[0] + fp[3]) / 2)[0] == pytest.approx(9.0, abs=0.05)  # the ridge reaches the gable ends
+    assert roof.height(fp[0])[0] == pytest.approx(6.0, abs=0.05)
+    ridge_z = [w for w in roof_wires(mesh(project, 7.1)) if min(w.start[2], w.end[2]) > 8.9]
+    assert ridge_z  # the simulated ridge turns with it
+    b.roof.ridge_angle_deg = ridge_along_walls(b)  # pressed again: across
+    assert b.roof.ridge_angle_deg == pytest.approx(np.degrees(0.3) - 90, abs=0.1) or \
+        b.roof.ridge_angle_deg == pytest.approx(np.degrees(0.3) + 90, abs=0.1)
+
+
+def test_a_ridge_drawn_off_centre_gives_two_different_slopes():
+    project = make("gable", [[0, 0], [10, 0], [10, 6], [0, 6]])
+    b = project.environment.buildings[0]
+    for name, value in ridge_through(b, (1, 2), (9, 2)).items():
+        setattr(b.roof, name, value)
+
+    roof = PitchedRoof(b)
+
+    assert (b.roof.ridge_angle_deg, b.roof.ridge_offset_m) == (0.0, -1.0)
+    assert [float(roof.height((5, y))[0]) for y in (0, 2, 6)] == pytest.approx([6.0, 9.0, 6.0])
+    assert float(roof.height((5, 1))[0]) == pytest.approx(7.5)
+    assert max(max(w.start[2], w.end[2]) for w in roof_wires(mesh(project, 7.1))) == pytest.approx(9.0)
+
+
+@pytest.mark.parametrize("y", [1.0, 5.0])
+def test_a_line_drawn_on_a_shed_roof_is_its_high_side(y):
+    b = make("shed", [[0, 0], [10, 0], [10, 6], [0, 6]]).environment.buildings[0]
+    for name, value in ridge_through(b, (1, y), (9, y)).items():
+        setattr(b.roof, name, value)
+
+    heights = PitchedRoof(b).height(np.array([(5, y), (5, 6 - y)]))
+
+    assert heights[0] > heights[1]
+
+
+@pytest.mark.parametrize("kind", ["gable", "shed"])
+def test_a_turned_roof_never_puts_its_wires_inside_each_other(kind):
+    # An irregular house with gutters, as imported: some angles used to leave nodes 1 mm apart.
+    project = make(kind, [[-8, 3], [-1.7, 5.1], [-1.5, 4.5], [3.3, 5.9], [4.2, 2.5], [5.3, 2.8], [7.3, -4.8],
+                          [-0.9, -7.2], [-1.3, -5.8], [-5.7, -7], [-7.4, -1], [-6.8, -0.9]])
+    b = project.environment.buildings[0]
+    b.metal_gutters, b.roof.ridge_axis = True, "Y"
+    failing = []
+    for offset in (0.0, 1.5) if kind == "gable" else (0.0,):
+        for angle in range(-90, 91, 5):
+            b.roof.ridge_angle_deg, b.roof.ridge_offset_m = angle, offset
+            if any(i.code == "overlap" for i in check_model(mesh(project, 14.15), 14.15) if i.level == "error"):
+                failing.append((angle, offset))
+
+    assert not failing

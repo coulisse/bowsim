@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added (2D Drawing, roof orientation, full screen)
+- A roof can be turned: `Turn roof left/right` and `Roof along walls` in the building editor (`ridge_angle_deg`);
+  `Rotate left/right` turns it with the house. The turned shape is the one simulated.
+- `Roof ridge` tool: two clicks in the plan view set the ridge of a roof, also beside the middle; the angle can
+  be typed in the building editor.
+- A cross through the whole 2D view follows the pointer.
+- The `Light` theme stays light on a dark desktop.
+- Anchor points are drawn in the Antenna workspace and saved with the antenna, no longer with the station.
+- The status bar no longer lists altitude, elevation, imported buildings and map: only downloads and failures.
+- The properties keep their scroll position while a value is changed.
+- A pool on raised ground is shown above it in the 3D view.
+- A turned roof no longer stops the simulation with "building and building overlap".
+- `View > Full screen` (F11), without menus and toolbar.
+- `2D Drawing` (F4): top, front, right and isometric 3D views of the same size. The 2D views stay aligned, move and zoom together, show
+  where the pointer is and share the wire or cable being drawn; a point placed in Plan takes its height from a
+  click in Front or Side. A view's title shows it alone.
+- A point added in Front or Side keeps the hidden coordinate of the previous point.
+- The `Plan / map` button is back with the other view buttons.
+
 ### Changed
 - Metal gable and shed roofs are simulated on any footprint, not only on four corners (flat ones still need
   four). `Plan` view shows pitched roofs with their ridge.

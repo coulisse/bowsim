@@ -60,17 +60,27 @@ def test_applying_a_station_moves_the_cable_start_and_antenna_ends():
     station = Station.from_project(project, "s")
     from bowsim.schema.models import Anchor
 
-    station.constraints.anchors.append(Anchor(id="mast", xyz=(5, 0, 8), max_load_kg=10))
+    project.constraints.anchors = [Anchor(id="mast", xyz=(5, 0, 8), max_load_kg=10)]
     project = station.apply(project)
     project.antenna.nodes[0].anchor_id = "mast"
-    before = project.antenna.nodes[0].xyz
     station.shack_xyz = (2, 2, 3)
-    station.constraints.anchors[0].xyz = (5, 0, 10)
     moved = station.apply(project)
     assert moved.rf_station.coax.path_xyz[0] == (2, 2, 3)
-    assert moved.antenna.nodes[0].xyz == (before[0], before[1], before[2] + 2)
-    station.constraints.anchors.clear()
-    assert station.apply(moved).antenna.nodes[0].anchor_id is None
+    assert moved.antenna.nodes[0].anchor_id == "mast" and [a.id for a in moved.constraints.anchors] == ["mast"]
+
+
+def test_anchor_points_belong_to_the_antenna():
+    from bowsim.schema.models import Anchor
+
+    project = new_project()
+    station = Station.from_project(project, "s")
+    linked = station.apply(project)
+    linked.constraints.anchors.append(Anchor(id="mast", xyz=(5, 0, 8), max_load_kg=10))
+    assert Station.from_project(linked, "s", station.id).content() == station.content()  # no station change
+
+    old_file = station.model_copy(deep=True)
+    old_file.constraints.anchors.append(Anchor(id="old", xyz=(1, 0, 3), max_load_kg=10))
+    assert [a.id for a in old_file.apply(new_project()).constraints.anchors] == ["old"]
 
 
 def test_edit_station_then_antenna_receives_it(window, tmp_path):
@@ -215,3 +225,14 @@ def test_stations_and_antennas_live_in_different_folders(tmp_path):
 
     assert paths.stations_directory(tmp_path).name == "Stations" and paths.antennas_directory(tmp_path).name == "Antennas"
     assert paths.stations_directory(tmp_path) != paths.antennas_directory(tmp_path)
+
+
+def test_an_anchor_point_is_drawn_with_the_antenna(window):
+    station = Station(name="Home")
+    window.library().save(station)
+    window.new_antenna(station)
+
+    assert window.tool_actions["anchor"].isVisible() and not window.tool_actions["building"].isVisible()
+    window.set_tool("anchor")
+    window.click(window.views["plan"], (4.0, 2.0, 8.0), None, None)
+    assert len(window.doc.project.constraints.anchors) >= 1
