@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+- The first wire drawn in a new antenna was rejected ("unknown conductor ''"). It now gets the feedpoint in its
+  middle; the last wire of an antenna can also be deleted.
+
 ### Added (installers)
 - A `v*` tag now also builds a Windows setup program (PyInstaller, Inno Setup) and a Linux AppImage, each checked
   with a self-test before the release is published. README: installation instructions.

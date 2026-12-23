@@ -679,3 +679,25 @@ def test_toolbar_and_tools_have_icons(window):
     assert set(window.tool_actions) <= set(icons.NAMES)
     for key in icons.NAMES:  # every name exists in the icon font
         assert not icons.icon(key).pixmap(16, 16).isNull()
+
+
+def test_draw_an_antenna_from_nothing(qtbot, window):
+    window.new_antenna(None)
+    messages = []
+    window.doc.message.connect(messages.append)
+    window.views["plan"].scale, window.views["plan"].centre = 10.0, np.array([10.0, 5.0])
+    window.set_tool("wire")
+    click(qtbot, window, (0, 0), (10, 0))
+    antenna = window.doc.project.antenna
+    assert len(antenna.conductors) == 1, messages
+    assert antenna.feed.conductor_id == antenna.conductors[0].id and antenna.feed.position_norm == 0.5
+    click(qtbot, window, (10, 0), (16, 4))
+    assert len(window.doc.project.antenna.conductors) == 2
+    assert window.doc.project.antenna.feed.conductor_id == antenna.conductors[0].id  # the feedpoint stays
+
+    window.doc.select(("conductor", antenna.conductors[0].id))
+    window.delete_selection()  # the fed wire cannot go while others remain
+    assert len(window.doc.project.antenna.conductors) == 2
+    window.doc.select(*[("conductor", c.id) for c in window.doc.project.antenna.conductors])  # fed wire first
+    window.delete_selection()
+    assert not window.doc.project.antenna.conductors and not window.doc.project.antenna.feed.conductor_id

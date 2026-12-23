@@ -244,7 +244,9 @@ def delete(project: Project, ref) -> None:
     elif kind in ("conductor", "node"):
         gone = {key} if kind == "conductor" else {c.id for c in antenna.conductors if key in (c.from_, c.to)}
         if antenna.feed.conductor_id in gone:
-            raise ValueError("this would remove the fed conductor; move the feedpoint first")
+            if any(c.id not in gone for c in antenna.conductors):
+                raise ValueError("this would remove the fed conductor; move the feedpoint first")
+            antenna.feed.conductor_id = ""  # nothing is left: the antenna is empty again
         antenna.conductors = [c for c in antenna.conductors if c.id not in gone]
         antenna.lumped_loads = [l for l in antenna.lumped_loads if l.conductor_id not in gone]
         antenna.sources = [s for s in antenna.sources if s.at.conductor_id not in gone]
@@ -416,6 +418,8 @@ def add_wire(project: Project, ends) -> tuple:
         ids.append(node.id)
     name = next_id("w", [c.id for c in antenna.conductors])
     antenna.conductors.append(Conductor(id=name, **{"from": ids[0]}, to=ids[1], tension_n=40.0))
+    if antenna.feed.conductor_id not in {c.id for c in antenna.conductors}:  # the first wire of a new antenna
+        antenna.feed.conductor_id, antenna.feed.position_norm = name, 0.5
     return ("conductor", name)
 
 

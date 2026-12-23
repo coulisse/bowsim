@@ -911,6 +911,8 @@ class MainWindow(Workspaces, QMainWindow):
     def delete_selection(self) -> None:
         refs = list(self.doc.selection)
         order = sorted(refs, key=lambda r: r[1] if isinstance(r[1], int) else 0, reverse=True)
+        fed = ("conductor", self.doc.project.antenna.feed.conductor_id)
+        order.sort(key=lambda r: r == fed)  # last, so that a whole antenna can be deleted in one go
         if refs and self.doc.edit(lambda p: [scene.delete(p, r) for r in order]):
             self.doc.select()
 
