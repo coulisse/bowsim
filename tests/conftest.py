@@ -36,6 +36,12 @@ def documents(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def no_automatic_download(monkeypatch):
+    """Tests stay offline; those of the automatic download turn it on with fake sources."""
+    monkeypatch.setattr("bowsim.gui.environment.AUTO_DATA_DEFAULT", False)
+
+
 @pytest.fixture
 def project():
     return load_project(EXAMPLE)

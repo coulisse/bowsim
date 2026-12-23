@@ -46,3 +46,13 @@ def test_geometry_refused_by_the_solver_gives_a_plain_message():
         PyNecEngine().run(deck)
 
     assert "Traceback" not in str(caught.value)
+
+
+@pytest.mark.parametrize("end", [(0.2, 0.0, 1.0), (0.2, 0.05, 1.0), (3.0, 0.0, 1.0)])
+def test_cable_drawn_past_the_feedpoint_ends_on_it(end):
+    project = new_project()
+    scene.add_wire(project, [((0.0, 0.0, 1.0), None), ((0.0, 0.0, 9.0), None)])
+    project.antenna.feed.position_norm = 0.0
+    scene.set_cable(project, [(-5.0, 0.0, 1.0), end])
+
+    assert errors(mesh(project, 7.1)) == []

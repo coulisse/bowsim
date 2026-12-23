@@ -67,15 +67,20 @@ class AltitudeDialog(Form):
         self.form.addRow(note)
 
 
+AUTO_DATA_DEFAULT = True
+TERRAIN_KM = 5.0
+BUILDINGS_M = 200.0
+
+
 class DownloadDialog(Form):
     def __init__(self, parent) -> None:
         super().__init__(parent, "Download terrain and buildings")
         self.terrain = QCheckBox("Elevation (Copernicus GLO-30)")
         self.terrain.setChecked(True)
-        self.terrain_km = spin(5.0, 0.5, 15.0, 1.0)
+        self.terrain_km = spin(TERRAIN_KM, 0.5, 15.0, 1.0)
         self.buildings = QCheckBox("Buildings (OpenStreetMap)")
         self.buildings.setChecked(True)
-        self.radius = length_spin(200.0, 20.0, 1000.0, 50.0)
+        self.radius = length_spin(BUILDINGS_M, 20.0, 1000.0, 50.0)
         self.form.addRow(self.terrain)
         self.form.addRow("Terrain radius (km)", self.terrain_km)
         self.form.addRow(self.buildings)

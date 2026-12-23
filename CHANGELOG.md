@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed
+- An antenna may now run close to a building: the grid wires beside it are thinned instead of refusing the
+  simulation ("axes closer than 3 radii", about 1 m on the lower bands), and opened where it touches.
+- Elevation, buildings and the map background are fetched automatically for a positioned station
+  (`Settings > Get terrain and map automatically`, on by default).
+- The station name stays at the left end of the status bar.
+- `Front` and `Side` views draw pitched roofs and the ground (elevation data and terrain edits) cut through
+  the station.
+- A cable route drawn to about the feedpoint, or past it, now ends there instead of being turned back over
+  itself and refused ("coax and coax run along each other").
+
 ### Added (wire joints, 3D editing, file names)
 - A node dragged onto another joins the two wires, which then move together; dragged onto the middle of a wire, it
   splits it, keeping feedpoint, loads and tapering in place. A wire drawn from a point of another is joined to it.

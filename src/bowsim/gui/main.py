@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QStatusBar,
     QTableWidget,
     QTableWidgetItem,
     QToolBar,
@@ -131,6 +133,31 @@ SETTINGS_NODES = [("meta", "Project"), ("ground", "Ground"), ("station", "Statio
                   ("cable", "Coaxial cable"), ("feed", "Feed, balun/unun and matching line")]
 
 
+class StatusBar(QStatusBar):
+    """A status bar with a fixed place on the left, which messages of any length leave where it is.
+
+    Qt's own temporary messages hide the widgets on that side, so they get a label beside it.
+    """
+
+    def __init__(self, fixed: QLabel) -> None:
+        super().__init__()
+        self.text = QLabel()
+        self.text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.addWidget(fixed)
+        self.addWidget(self.text, 1)
+        self.timer = QTimer(self, singleShot=True)
+        self.timer.timeout.connect(self.text.clear)
+
+    def showMessage(self, message: str, timeout: int = 0) -> None:
+        self.text.setText(message)
+        self.timer.stop()
+        if timeout:
+            self.timer.start(timeout)
+
+    def currentMessage(self) -> str:
+        return self.text.text()
+
+
 class MainWindow(Workspaces, QMainWindow):
     def __init__(self, document: Document | None = None) -> None:
         super().__init__()
@@ -150,6 +177,9 @@ class MainWindow(Workspaces, QMainWindow):
         self.tiles: TileSource | None = None
         self.download: environment.Download | None = None
         self._dem: tuple | None = None
+        self._auto_mapped: set = set()
+        self._auto_fetched: set = set()
+        self._auto_download = False
         self.resize(1500, 950)
 
         self.tree = QTreeWidget()
@@ -231,7 +261,8 @@ class MainWindow(Workspaces, QMainWindow):
         self.download_bar.setRange(0, 0)  # busy: the servers do not announce a size
         self.download_bar.setMaximumWidth(100)
         self.download_bar.hide()
-        for widget in (self.workspace_label, self.env_label, self.download_bar, self.cursor_label, self.progress, self.cancel_button):
+        self.setStatusBar(StatusBar(self.workspace_label))
+        for widget in (self.env_label, self.download_bar, self.cursor_label, self.progress, self.cancel_button):
             self.statusBar().addPermanentWidget(widget)
         self.progress.hide()
         self.cancel_button.hide()
@@ -413,6 +444,10 @@ class MainWindow(Workspaces, QMainWindow):
             action.triggered.connect(lambda _=False, k=key: self.set_theme(k))
             look_group.addAction(action)
             looks.addAction(action)
+        self.auto_data_action = self._action(settings, "Get terrain and map automatically", self.set_auto_data)
+        self.auto_data_action.setCheckable(True)
+        self.auto_data_action.setChecked(
+            self.settings.value("auto_station_data", environment.AUTO_DATA_DEFAULT, type=bool))
         self._action(settings, "Map tile URL…", self.choose_tile_url)
         self._action(settings, "NEC-2 solver…", self.choose_solver)
         help_ = menu.addMenu("&Help")
@@ -587,11 +622,43 @@ class MainWindow(Workspaces, QMainWindow):
         lat, lon = dialog.position()
         if not self.doc.edit(lambda p: environment.set_origin(p, lat, lon)):
             return False
-        if self.station is not None and not self.doc.project.environment.dem_geotiff_path:
+        if (not self.auto_data_action.isChecked() and self.station is not None
+                and not self.doc.project.environment.dem_geotiff_path):
             self.map_action.setChecked(True)
             self.toggle_map()
             QTimer.singleShot(0, self.download_dialog)
         return True
+
+    def set_auto_data(self) -> None:
+        on = self.auto_data_action.isChecked()
+        self.settings.setValue("auto_station_data", on)
+        if on:
+            self._auto_mapped.clear()
+            self._auto_fetched.clear()
+            self.auto_station_data()
+
+    def auto_station_data(self) -> None:
+        """Show the map and fetch the missing terrain of a positioned station, once for each place."""
+        origin = self.doc.project.project_meta.origin_wgs84
+        # a linked antenna cannot change its station's data
+        if not self.auto_data_action.isChecked() or origin is None or self.linked():
+            return
+        place = (origin.lat, origin.lon)
+        if place not in self._auto_mapped:
+            self._auto_mapped.add(place)
+            if not self.map_action.isChecked():
+                self.map_action.setChecked(True)
+                self.toggle_map()
+        if self.download and self.download.isRunning():
+            return
+        env = self.doc.project.environment
+        if env.dem_geotiff_path:
+            self._auto_fetched.add(place)  # removing it afterwards must not bring it back
+        elif place not in self._auto_fetched:
+            self._auto_fetched.add(place)
+            imported = any(b.source == "openstreetmap" for b in env.buildings)
+            self.start_download(environment.TERRAIN_KM,
+                                None if imported else environment.BUILDINGS_M, automatic=True)
 
     def download_dialog(self) -> None:
         if self.doc.project.project_meta.origin_wgs84 is None and not self.position_dialog():
@@ -601,7 +668,7 @@ class MainWindow(Workspaces, QMainWindow):
             self.start_download(dialog.terrain_km.value() if dialog.terrain.isChecked() else None,
                                 dialog.radius.value() if dialog.buildings.isChecked() else None)
 
-    def start_download(self, terrain_km: float | None, radius_m: float | None) -> None:
+    def start_download(self, terrain_km: float | None, radius_m: float | None, automatic: bool = False) -> None:
         if self.download and self.download.isRunning():
             self.doc.message.emit("A download is already running")
             return
@@ -609,10 +676,18 @@ class MainWindow(Workspaces, QMainWindow):
         self.download = environment.Download(origin.lat, origin.lon, terrain_km, radius_m)
         place = (origin.lat, origin.lon)
         self.download.succeeded.connect(lambda path, buildings: self._downloaded(place, path, buildings))
-        self.download.failed.connect(lambda m: QMessageBox.warning(self, "Download", m))
+        self._auto_download = automatic
+        self.download.failed.connect(self._download_failed)
         self.download.finished.connect(self.update_environment_status)
+        self.download.finished.connect(self.auto_station_data)  # the station may have moved meanwhile
         self.download.start()
         self.update_environment_status()
+
+    def _download_failed(self, message: str) -> None:
+        if self._auto_download:  # nobody asked: no dialog in the way, e.g. when offline
+            self.doc.message.emit(f"Download failed, use Station > Download terrain and buildings: {message}")
+        else:
+            QMessageBox.warning(self, "Download", message)
 
     def _downloaded(self, place, path, buildings) -> None:
         origin = self.doc.project.project_meta.origin_wgs84
@@ -1343,6 +1418,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.stale.setVisible(bool(self.results) and self.result_revision != self.doc.revision)
         self.check_timer.start()
         QTimer.singleShot(0, self.sync_altitude)
+        QTimer.singleShot(0, self.auto_station_data)
 
     def _title(self) -> None:
         kind = "station " if self.station else ""

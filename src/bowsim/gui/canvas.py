@@ -13,8 +13,9 @@ from bowsim import units
 from bowsim.gui import items as scene
 from bowsim.gui import theme, tiles
 from bowsim.gui.document import Document
-from bowsim.terrain_gis import enu
+from bowsim.terrain_gis import earthworks, enu
 
+GROUND = "#8d6e63"
 AXES = {"plan": (0, 1), "front": (0, 2), "side": (1, 2)}
 COLOURS = {"building": "#ad1457", "pv": "#1a237e", "downpipe": "#546e7a", "obstacle": "#2e7d32",
            "anchor": "#6a1b9a", "box": "#c62828", "node": "#e65100", "conductor": "#e65100", "load": "#00838f",
@@ -28,6 +29,20 @@ PIXELS = 9  # pick and snap radius
 
 def _imported(item) -> bool:
     return item.ref[0] == "building" and str(item.ref[1]).startswith("osm_")
+
+
+def roof_edges(b) -> list[np.ndarray]:
+    """Creases of a building with a pitched roof, as drawn in 3D; none for a flat one."""
+    if b.roof.type == "flat" or (b.roof.ridge_height_m or 0.0) <= b.eave_height_m:
+        return []
+    from bowsim.gui.view3d import building_mesh  # view3d imports this module
+
+    edges = []
+    for mesh, _ in building_mesh(b):
+        # the diagonals that split a plane face into triangles are not creases
+        lines = mesh.clean().extract_feature_edges(feature_angle=10, manifold_edges=False)
+        edges += [lines.points[pair] for pair in lines.lines.reshape(-1, 3)[:, 1:]]
+    return edges
 
 
 class Canvas(QWidget):
@@ -103,6 +118,7 @@ class Canvas(QWidget):
         painter.fillRect(self.rect(), QColor(colours.plan_background))
         self._map(painter)
         self._grid(painter)
+        self._terrain(painter)
         errors = self.window_.problem_refs()
         mechanics = self.window_.mechanics
         for item in self.visible_items():
@@ -142,6 +158,9 @@ class Canvas(QWidget):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
             if len(path) > 1:
                 painter.drawPolyline(QPolygonF(path))
+            if kind == "building" and self.projection != "plan":
+                for a, b in roof_edges(scene.model_of(self.doc.project, item.ref)):
+                    painter.drawLine(self.to_screen(a), self.to_screen(b))
             if kind == "obstacle" and len(item.points) == 1:
                 o = scene.model_of(self.doc.project, item.ref)
                 if o.type == "tree":
@@ -166,6 +185,24 @@ class Canvas(QWidget):
         _h, _v = AXES[self.projection]
         painter.drawText(8, 16, {"plan": "Plan (X East, Y North)", "front": "Front elevation (X East, Z up)",
                                  "side": "Side elevation (Y North, Z up)"}[self.projection])
+
+    def ground_profile(self) -> np.ndarray | None:
+        """The ground of an elevation view, cut through the station: None in plan view or on flat ground."""
+        dem, edits = self.window_.dem(), self.doc.project.environment.terrain_edits
+        if self.projection == "plan" or (dem is None and not edits):
+            return None
+        h, _ = AXES[self.projection]
+        points = np.zeros((self.width() // 3 + 2, 3))
+        points[:, h] = self.centre[0] + np.linspace(-0.5, 0.5, len(points)) * self.width() / self.scale
+        x, y = points[:, 0], points[:, 1]
+        points[:, 2] = (dem.height(x, y) if dem else 0.0) + earthworks.height(edits, x, y)
+        return points
+
+    def _terrain(self, painter) -> None:
+        profile = self.ground_profile()
+        if profile is not None:
+            painter.setPen(QPen(QColor(GROUND), 2))
+            painter.drawPolyline(QPolygonF([self.to_screen(p) for p in profile]))
 
     def _map(self, painter) -> None:
         source = self.window_.map_source() if self.show_map else None

@@ -27,7 +27,7 @@ from typing import Self
 import numpy as np
 
 from bowsim.antenna.mechanics import sag, wire_points
-from bowsim.core_em.geometry import edge_collides
+from bowsim.core_em.geometry import edge_collides, segment_distance
 from bowsim.core_em.loads import insulation_inductance, load_impedance
 from bowsim.core_em.model import Line, Load, WireModel
 from bowsim.schema.catalogues import CONDUCTIVITY, PRESETS, dielectric
@@ -37,6 +37,8 @@ from bowsim.schema.models import Building, Feature, Obstacle, Project, Tap
 C0 = 299_792_458.0
 SHIELD_RADIUS = 0.0036  # m, typical outer conductor of an RG-213 / LMR-400 class cable
 LEAD_RADIUS = 0.002  # m, ground down-lead and rod stub
+FEED_SNAP_M = 0.3  # m, a cable ending this close to the feedpoint is meant to end on it
+MIN_GRID_RADIUS = 0.01  # m, a grid wire is not thinned below this near the antenna
 MAX_GRID_SPACING = 2.0  # m, keeps the equivalent radius small against building dimensions
 METAL_GRID_WARNING = "metal surfaces are wire grids with equivalent radius spacing/(2 pi)"
 
@@ -144,6 +146,12 @@ def _on_feed_section(model: WireModel, project: Project, point: np.ndarray) -> b
     return False
 
 
+def _to_segment(point: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    ab = b - a
+    t = np.clip(np.dot(point - a, ab) / max(np.dot(ab, ab), 1e-12), 0.0, 1.0)
+    return float(np.linalg.norm(a + t * ab - point))
+
+
 def _shield(model: WireModel, project: Project, feed_c: np.ndarray, seg: float, f_mhz: float) -> None:
     station = project.rf_station
     coax = station.coax
@@ -152,7 +160,10 @@ def _shield(model: WireModel, project: Project, feed_c: np.ndarray, seg: float, 
         return
     z_min = max(0.001 * wavelength(f_mhz), 0.05)
     path = [np.array(p, float) for p in coax.path_xyz]
-    if not _on_feed_section(model, project, path[-1]):
+    # a route drawn to about the feedpoint, or past it, ends there: extended, it would come back over itself
+    reaches = len(path) > 1 and (np.linalg.norm(path[-1] - feed_c) < FEED_SNAP_M
+                                 or _to_segment(feed_c, path[-2], path[-1]) < 0.05)
+    if not reaches and not _on_feed_section(model, project, path[-1]):
         path.append(feed_c)
         model.note("the cable route was extended to reach the feedpoint")
     else:
@@ -290,7 +301,17 @@ class _Grid:
     def emit(self, model: WireModel, role: str, seg: float, taken: _Edges, cable: _Edges) -> None:
         """Add the edges as wires, except those that collide with the cable or a previous building."""
         own = _Edges()
+        antenna = [w for w in model.wires if w.role in ("antenna", "feed")]
         for (a, b), (radius, sigma, r_per_m) in self.edges.items():
+            fitted = _fitted_radius(np.array(a), np.array(b), radius, antenna)
+            if fitted is None:
+                model.note(f"{role}: the wire grid is opened where the antenna touches or nearly touches it; "
+                           "no bond to the structure is modelled (rough estimate)", True)
+                continue
+            if fitted < radius:
+                model.note(f"{role}: the antenna is close, so the grid wires there are thinned; closer than about "
+                           "0.5 m from a wall the impedance is uncertain (rough estimate)", True)
+                radius = fitted
             if _collides(np.array(a), np.array(b), radius, cable):
                 model.note(f"{role}: the wire grid is opened where the cable or ground lead passes closer than 3 "
                            "radii; no bond to the structure is modelled (rough estimate)", True)
@@ -310,6 +331,16 @@ class _Grid:
             if r_per_m is not None:
                 model.loads.append(Load(2, index, 1, n, (r_per_m, 0.0, 0.0), f"object:{role}"))
         taken += own
+
+
+def _fitted_radius(a: np.ndarray, b: np.ndarray, radius: float, antenna: list) -> float | None:
+    """The radius a grid wire may have beside the antenna (3 radii clear of it), None if it has no room."""
+    for w in antenna:
+        clearance = segment_distance(a, b, np.asarray(w.start, float), np.asarray(w.end, float)) / 3.0
+        if clearance < max(MIN_GRID_RADIUS, w.radius):
+            return None
+        radius = min(radius, 0.999 * clearance)
+    return radius
 
 
 class _Edges:

@@ -268,7 +268,9 @@ station it uses, so you draw the station once and any number of antennas can be 
 
 1. `Station > Open station…` > `New…`: the Station workspace opens.
 2. `Station > Position on the map…`: search an address (or type a locator or coordinates), drag and zoom the map, click
-   on your house, `Use this position`. Then choose what to download (elevation, buildings).
+   on your house, `Use this position`. The map background is switched on and the elevation (5 km) and buildings
+   (200 m) are downloaded; a station without elevation data gets it when it is opened in the Station workspace.
+   With `Settings > Get terrain and map automatically` off, you are asked what to download instead.
 3. Draw or correct your house, trees, poles, anchor points and the shack. `Save station`.
 4. `New` > choose the station > `New antenna here`. The station is shown but cannot be moved by mistake.
 
@@ -304,13 +306,15 @@ imported buildings and elevation.
 
 Simulate with the `balanced` or `high_accuracy` preset; `draft` ignores the terrain.
 
+The `Front` and `Side` views show pitched roofs and the ground cut through the station.
+
 In the 3D view drag an antenna node to move it (Shift: height); elsewhere the left button turns the view and the
 right one moves it. Turn the wheel to zoom and double-click to centre (with
 `Set station on map` active, double-click sets the station). The map gets sharper around the centre of the
 view as you zoom in.
 
-The right side of the status bar shows what is loaded (elevation, imported buildings, map tiles downloading
-or failed). At high zoom open countryside is a nearly blank tile: zoom out with the wheel.
+The status bar shows, on the left, the station in use and, on the right, what is loaded (elevation, imported
+buildings, map tiles downloading or failed). At high zoom open countryside is a nearly blank tile: zoom out with the wheel.
 
 Downloads are kept under the user data directory (`~/.local/share/bowsim`) and reused without network.
 **Privacy:** these downloads, the map and the address search tell the servers (OpenStreetMap, Nominatim,
@@ -433,6 +437,8 @@ position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, 
 - Building dielectrics cannot be represented; walls are resistively loaded grids (rough estimate).
 - Trees are included only if `trunk_sigma_s_m` is given: no sourced default exists.
 - Building grids use at most 2 m spacing, finer than the preset table, and stop above ground.
+- Beside the antenna the grid wires are thinned so that it may run close to a wall (down to about 3 cm; where it
+  touches, the grid is opened). Closer than about 0.5 m the impedance depends on the grid and is uncertain.
 - Ground loss in the power budget is a remainder, so budget closure does not validate it.
 - Terrain is 2.5-D: each azimuth profile is treated as uniform sideways. One diffraction per ray, so gains in
   deep shadow behind successive ridges are unreliable. No Earth curvature, surface wave or sky wave.
