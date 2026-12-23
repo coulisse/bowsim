@@ -30,6 +30,7 @@ from bowsim.antenna.mechanics import sag, wire_points
 from bowsim.core_em.geometry import edge_collides, segment_distance
 from bowsim.core_em.loads import insulation_inductance, load_impedance
 from bowsim.core_em.model import Line, Load, WireModel
+from bowsim.core_em.roof import roof_grid
 from bowsim.schema.catalogues import CONDUCTIVITY, PRESETS, dielectric
 from bowsim.schema.footprint import balcony_outline
 from bowsim.schema.models import Building, Feature, Obstacle, Project, Tap
@@ -446,15 +447,20 @@ def _building(model: WireModel, b: Building, spacing: float, radius_limit: float
     roof_metal = b.roof.material == "sheet_metal"
     if roof_metal or (walls and b.wall_material == "reinforced_concrete" and b.roof.material == "concrete"):
         sigma = CONDUCTIVITY["aluminium" if roof_metal else "steel"]
-        if n != 4 or b.roof.type not in ("flat", "gable"):
+        pitched = b.roof.type in ("gable", "shed")
+        if pitched and b.roof.ridge_height_m is None:
+            raise ValueError(f"building '{b.id}': a {b.roof.type} roof needs ridge_height_m")
+        if b.roof.type == "hip" or (b.roof.type == "flat" and n != 4):
             model.excluded.append({"id": f"{b.id}/roof", "reason": f"{b.roof.type} roof on a {n}-sided footprint "
-                                   "is not supported by the mesher (only flat and gable on four corners)"})
+                                   "is not supported by the mesher (only gable and shed, or flat on four corners)"})
+        elif b.roof.type == "shed" or (pitched and n != 4):
+            for p, q in roof_grid(b, fp, counts, spacing, 2 * metal_radius):
+                grid.edge(p, q, metal_radius, sigma)
+            parts.append("roof")
         elif b.roof.type == "flat":
             grid.quad(*(p + top for p in fp), counts[0], counts[1], metal_radius, sigma)
             parts.append("roof")
         else:
-            if b.roof.ridge_height_m is None:
-                raise ValueError(f"building '{b.id}': a gable roof needs ridge_height_m")
             # Rotate the corners so that edge 0 is parallel to the ridge.
             edge = fp[1] - fp[0]
             along_x = abs(edge[0]) >= abs(edge[1])

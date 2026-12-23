@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 
+from bowsim.core_em.roof import PitchedRoof
 from bowsim.gui import items as scene
 from bowsim.gui import theme, tiles
 from bowsim.gui.canvas import COLOURS, MATERIAL, MY_HOUSE
@@ -47,24 +48,14 @@ def _clip(points: np.ndarray, side: np.ndarray, keep_positive: bool) -> np.ndarr
 def pitched_building(b, wall_colour: str, roof_colour: str) -> list[tuple[pv.PolyData, str]]:
     """Walls up to the roof surface plus the roof, for a gable or shed roof on any footprint.
 
-    The ridge runs along X or Y (``ridge_axis``) through the middle of the footprint. This is how the roof is
-    drawn; only gable roofs on four-corner footprints enter the simulation (when made of metal).
+    This is also the shape that enters the simulation, except that a gable roof on four corners has its ridge
+    parallel to a wall there.
     """
     fp = np.array(b.footprint_xy, float)
-    eave, ridge = b.eave_height_m, b.roof.ridge_height_m
-    along = np.array([1.0, 0.0]) if b.roof.ridge_axis == "X" else np.array([0.0, 1.0])
-    across = np.array([-along[1], along[0]])
-    centre = (fp.min(axis=0) + fp.max(axis=0)) / 2
-    shed = b.roof.type == "shed"
-    low, high = ((fp - centre) @ across).min(), ((fp - centre) @ across).max()
-    span = max(abs(low), abs(high)) or 1.0
-
-    def height(xy: np.ndarray) -> np.ndarray:
-        t = (np.atleast_2d(xy) - centre) @ across
-        return eave + (ridge - eave) * ((t - low) / ((high - low) or 1.0) if shed else 1 - np.abs(t) / span)
-
+    roof = PitchedRoof(b)
+    height, ridge, shed = roof.height, roof.ridge, roof.shed
     walls, roofs = [], []
-    t_all = (fp - centre) @ across
+    t_all = roof.t(fp)
     for i in range(len(fp)):
         j = (i + 1) % len(fp)
         p, q = fp[i], fp[j]

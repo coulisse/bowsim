@@ -159,7 +159,7 @@ Planned or missing:
 - 450 ohm ladder line: no published loss data was found, so use a `custom` cable.
 - Stubs and lines are ideal and lossless; the network feeding extra sources is not modelled.
 - Traps and coils on the coax shield. All presets use the same shield model.
-- Hip and shed metal roofs, roofs on footprints without four corners, railings, tree crowns.
+- Hip metal roofs, flat metal roofs on footprints without four corners, railings, tree crowns.
 
 ## Requirements and installation
 
@@ -291,7 +291,7 @@ The building under the station position is **your house** and is drawn in blue (
 - Drag the handles: yellow = corner, white = whole wall, green = wall height, red = roof ridge, blue = move.
 - Click a white handle and use `Add corner` or `Add body` (a second rectangular part with its own height and
   roof); click a yellow handle and use `Remove corner`.
-- `Make rectangular` replaces an irregular OpenStreetMap outline: pitched roofs need 4 corners.
+- `Make rectangular` replaces an irregular OpenStreetMap outline: hip roofs need 4 corners.
 - Wall and roof materials, floors, gutters and exact coordinates are in the panel on the right.
 
 **Balconies and window grilles:** click a white handle, then `Add balcony` or `Add grille`; choose the item in
@@ -306,7 +306,8 @@ imported buildings and elevation.
 
 Simulate with the `balanced` or `high_accuracy` preset; `draft` ignores the terrain.
 
-The `Front` and `Side` views show pitched roofs and the ground cut through the station.
+The `Plan` view tints pitched roofs and picks out their ridge in yellow; `Front` and `Side` show the roofs and
+the ground cut through the station.
 
 In the 3D view drag an antenna node to move it (Shift: height); elsewhere the left button turns the view and the
 right one moves it. Turn the wheel to zoom and double-click to centre (with
@@ -431,7 +432,9 @@ position and download dialogs, `Load elevation GeoTIFF`, clicking the real map, 
 - NEC-2 thin-wire method: no buried wires, and no wire may touch a Sommerfeld-Norton ground.
 - The ground rod is a resistor on a raised stub; radials are raised. Ground losses are uncertain.
 - Wire insulation is an equivalent inductance. Radius steps in tubes are not corrected.
-- Only flat and gable roofs on 4 corners enter the simulation; other roofs are drawn but listed as excluded.
+- Metal gable and shed roofs enter the simulation on any footprint, flat ones on 4 corners; hip roofs are drawn
+  but listed as excluded. The ridge runs along X or Y (on a 4-corner footprint, the simulated gable ridge follows
+  the walls).
 - Metal grilles and railings are coarse wire frames: single bars are not resolved. Water cannot be modelled.
 - Where the wire grids of adjoining buildings, or of a fence or wall beside a pole, would overlap, only one is kept (poles and trunks first, then fences, then buildings in order); the results say so.
 - Building dielectrics cannot be represented; walls are resistively loaded grids (rough estimate).

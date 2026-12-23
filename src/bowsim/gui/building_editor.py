@@ -349,8 +349,8 @@ class BuildingEditor(QDialog):
                 button.setAutoDefault(False)  # Enter in a field must not press "Add row"
             if self.corner is not None and self.corner >= len(b.footprint_xy):
                 self.corner = None
-            if b.roof.type != "flat" and len(b.footprint_xy) != 4:
-                self.status.setText("A pitched roof needs 4 corners: use Make rectangular, or build the house from "
+            if b.roof.type == "hip" and len(b.footprint_xy) != 4:
+                self.status.setText("A hip roof needs 4 corners: use Make rectangular, or build the house from "
                                     "rectangles with Add body")
         for name in ("Add corner", "Remove corner", "Make rectangular", "Rotate left", "Rotate right", "Add body",
                      "Delete building", "Add balcony", "Add grille"):

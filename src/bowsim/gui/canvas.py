@@ -16,6 +16,7 @@ from bowsim.gui.document import Document
 from bowsim.terrain_gis import earthworks, enu
 
 GROUND = "#8d6e63"
+ROOF, RIDGE = "#c2703d", "#ffb300"
 AXES = {"plan": (0, 1), "front": (0, 2), "side": (1, 2)}
 COLOURS = {"building": "#ad1457", "pv": "#1a237e", "downpipe": "#546e7a", "obstacle": "#2e7d32",
            "anchor": "#6a1b9a", "box": "#c62828", "node": "#e65100", "conductor": "#e65100", "load": "#00838f",
@@ -43,6 +44,11 @@ def roof_edges(b) -> list[np.ndarray]:
         lines = mesh.clean().extract_feature_edges(feature_angle=10, manifold_edges=False)
         edges += [lines.points[pair] for pair in lines.lines.reshape(-1, 3)[:, 1:]]
     return edges
+
+
+def ridge_edges(b, edges: list[np.ndarray]) -> list[np.ndarray]:
+    """The creases that lie wholly at ridge height."""
+    return [e for e in edges if np.allclose(e[:, 2], b.roof.ridge_height_m, atol=1e-3)]
 
 
 class Canvas(QWidget):
@@ -158,9 +164,8 @@ class Canvas(QWidget):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
             if len(path) > 1:
                 painter.drawPolyline(QPolygonF(path))
-            if kind == "building" and self.projection != "plan":
-                for a, b in roof_edges(scene.model_of(self.doc.project, item.ref)):
-                    painter.drawLine(self.to_screen(a), self.to_screen(b))
+            if kind == "building":
+                self._roof(painter, scene.model_of(self.doc.project, item.ref), path)
             if kind == "obstacle" and len(item.points) == 1:
                 o = scene.model_of(self.doc.project, item.ref)
                 if o.type == "tree":
@@ -203,6 +208,30 @@ class Canvas(QWidget):
         if profile is not None:
             painter.setPen(QPen(QColor(GROUND), 2))
             painter.drawPolyline(QPolygonF([self.to_screen(p) for p in profile]))
+
+    def _roof(self, painter, building, outline) -> None:
+        """A pitched roof: its creases in an elevation; tinted, with slopes and ridge picked out, in plan."""
+        edges = roof_edges(building)
+        if not edges:
+            return
+        pen, brush = painter.pen(), painter.brush()
+        if self.projection == "plan":
+            tint = QColor(ROOF)
+            tint.setAlpha(150)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(tint)
+            painter.drawPolygon(QPolygonF(outline))
+            painter.setBrush(brush)
+            painter.setPen(QPen(QColor(ROOF), 1.5))
+        for a, b in edges:
+            painter.drawLine(self.to_screen(a), self.to_screen(b))
+        if self.projection == "plan":
+            painter.setPen(pen)  # the walls keep their colour, which tells your house from the others
+            painter.drawPolyline(QPolygonF(outline))
+            painter.setPen(QPen(QColor(RIDGE), 4))
+            for a, b in ridge_edges(building, edges):
+                painter.drawLine(self.to_screen(a), self.to_screen(b))
+        painter.setPen(pen)
 
     def _map(self, painter) -> None:
         source = self.window_.map_source() if self.show_map else None

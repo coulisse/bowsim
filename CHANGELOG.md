@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Changed
+- Metal gable and shed roofs are simulated on any footprint, not only on four corners (flat ones still need
+  four). `Plan` view shows pitched roofs with their ridge.
 - An antenna may now run close to a building: the grid wires beside it are thinned instead of refusing the
   simulation ("axes closer than 3 radii", about 1 m on the lower bands), and opened where it touches.
 - Elevation, buildings and the map background are fetched automatically for a positioned station
