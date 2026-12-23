@@ -2,7 +2,9 @@
 
 import sys
 
-from bowsim.gui.launcher import desktop_entry, icon_path, install_launcher
+from bowsim import paths
+from bowsim.core_em.pynec_engine import worker_command
+from bowsim.gui.launcher import command, desktop_entry, icon_path, install_launcher
 
 
 def test_icon_is_part_of_the_package():
@@ -19,3 +21,16 @@ def test_launcher_is_written_for_this_interpreter(tmp_path):
 
 def test_paths_with_spaces_and_percent_are_quoted():
     assert 'Exec="/a b/50%%/python" -m' in desktop_entry("/a b/50%/python")
+
+
+def test_packaged_program_starts_itself(monkeypatch):
+    monkeypatch.setattr(paths, "FROZEN", True)
+    monkeypatch.setenv("APPIMAGE", "/opt/BowSim.AppImage")
+    assert command() == ("/opt/BowSim.AppImage", "")
+    assert 'Exec="/opt/BowSim.AppImage" %f' in desktop_entry(*command())
+    assert worker_command() == [sys.executable, "--pynec-worker"]  # there is no "python -m" in a packaged program
+
+
+def test_from_sources_the_interpreter_is_started():
+    assert command()[0] == sys.executable
+    assert worker_command()[1:] == ["-I", "-m", "bowsim.core_em.pynec_engine"]

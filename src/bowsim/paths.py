@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from platformdirs import user_data_dir
+
+# True inside the Windows installer and AppImage builds (PyInstaller): there is no Python to call and no source file.
+FROZEN = bool(getattr(sys, "frozen", False))
 
 
 def data_directory() -> Path:

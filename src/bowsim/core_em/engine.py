@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 
+from bowsim import paths
 from bowsim.core_em.parser import NecResult, parse_output
 
 
@@ -54,6 +56,11 @@ class Nec2ppEngine(NecEngine):
         self.timeout_s = timeout_s
         self.cancel = threading.Event()
         self.env = dict(os.environ)
+        if paths.FROZEN and sys.platform.startswith("linux"):  # the external program must not load our libraries
+            original = self.env.pop("LD_LIBRARY_PATH_ORIG", None)
+            self.env.pop("LD_LIBRARY_PATH", None)
+            if original:
+                self.env["LD_LIBRARY_PATH"] = original
         # A private install (prefix/bin, prefix/lib) needs its library directory on the loader path.
         library = Path(self.executable).resolve().parent.parent / "lib"
         if any(library.glob("libnecpp*")):

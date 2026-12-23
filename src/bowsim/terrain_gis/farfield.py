@@ -17,6 +17,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
+from bowsim.paths import FROZEN
 from bowsim.terrain_gis.diffraction import coefficient, fresnel_coefficients
 
 C0 = 299_792_458.0
@@ -25,7 +26,7 @@ EPS0 = 8.8541878128e-12
 FAR = 1e7
 
 
-@njit(cache=True)
+@njit(cache=not FROZEN)  # the cache needs the source files
 def clear_to_sky(points: np.ndarray, tan_el: np.ndarray, xs: np.ndarray, hs: np.ndarray) -> np.ndarray:
     """(n_el, n_points) True if the ray leaving each point upwards-forward passes over the profile."""
     out = np.ones((tan_el.size, points.shape[0]), np.bool_)
@@ -41,7 +42,7 @@ def clear_to_sky(points: np.ndarray, tan_el: np.ndarray, xs: np.ndarray, hs: np.
     return out
 
 
-@njit(cache=True)
+@njit(cache=not FROZEN)  # the cache needs the source files
 def visible(sources: np.ndarray, targets: np.ndarray, xs: np.ndarray, hs: np.ndarray) -> np.ndarray:
     """True where the straight path from each source to its target is not below the profile."""
     n = sources.shape[0]
@@ -60,7 +61,7 @@ def visible(sources: np.ndarray, targets: np.ndarray, xs: np.ndarray, hs: np.nda
     return out
 
 
-@njit(cache=True)
+@njit(cache=not FROZEN)  # the cache needs the source files
 def illumination(vertex: np.ndarray, v: int, s: np.ndarray, xs: np.ndarray, hs: np.ndarray, pu: np.ndarray,
                  pz: np.ndarray, pp: np.ndarray, eps_c: complex):
     """Sources lighting the edge at vertex ``v``: the segments themselves and their facet images.

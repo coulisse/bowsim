@@ -44,6 +44,9 @@ dev = [
     "pytest",
     "pytest-qt>=4.5.0",
 ]
+packaging = [
+    "pyinstaller>=6.22.3",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

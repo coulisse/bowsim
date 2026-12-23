@@ -15,7 +15,7 @@ HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solve
 | M2: graphical application | Implemented; automated tests pass; **manual testing still to be done** |
 | M3: terrain and buildings | Implemented; automated tests pass; **manual testing still to be done**; not compared with measurements |
 | M4: Antenna Advisor | Implemented; automated tests pass; **manual testing still to be done** |
-| M5 | Started: CI, tagged releases, icon, report; installers missing |
+| M5 | Started: CI, tagged releases with Windows setup and AppImage, icon, report |
 
 ![Plan view and radiation pattern side by side](docs/screenshots/workspace.png)
 ![Radiation pattern](docs/screenshots/patterns.png)
@@ -153,7 +153,7 @@ Planned or missing:
 
 - Railings; dragging the cut planes in 3D (use the sliders); a pictorial template library (templates
   are chosen from a list); a single table view of the whole antenna (one object at a time).
-- Installers (`.exe`, AppImage): the program is distributed as a Python package (M5).
+- Signed Windows installer; packages for macOS and ARM (M5).
 - Editing single points of the elevation data (replace the file instead); soil type from land cover.
 - 450 ohm ladder line: no published loss data was found, so use a `custom` cable.
 - Stubs and lines are ideal and lossless; the network feeding extra sources is not modelled.
@@ -165,9 +165,42 @@ Planned or missing:
 Saving: the **station** (house, terrain, obstacles) is kept in your station list (`Station > Save station`, no file to
 choose); the **antenna** is a `.json` file (`File > Save antenna`) that points to its station.
 
-To install a released version, download the `.whl` from the GitHub releases page and run
-`uv tool install --python 3.12 ./bowsim-<version>-py3-none-any.whl`, then `bowsim-gui`. A release is made by setting
-`version` in `pyproject.toml` and pushing the matching `v<version>` tag. To run from the sources, see below.
+Every release on the [releases page](https://github.com/coulisse/bowsim/releases) has a package that needs neither
+Python nor uv (they are large, about 400 MB on Linux, because Qt, VTK and the scientific libraries are inside).
+
+**Windows (64-bit).** Download `BowSim-<version>-setup.exe` and run it. It installs for your user (no administrator
+needed), adds BowSim with its icon to the Start menu, optionally a desktop shortcut, and can be removed from the
+Windows settings. The file is not signed: Windows SmartScreen says the publisher is unknown (`More info` >
+`Run anyway`).
+
+**Linux (x86-64).** Download `BowSim-<version>-x86_64.AppImage`, then:
+
+```sh
+chmod +x BowSim-*-x86_64.AppImage
+./BowSim-*-x86_64.AppImage                      # start
+./BowSim-*-x86_64.AppImage --install-launcher   # add it, with its icon, to the applications menu
+```
+
+Keep the AppImage where it is after `--install-launcher` (or run the command again after moving it). On systems
+without FUSE (`libfuse2`), start it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+**As a Python package.** Download the `.whl` and run `uv tool install --python 3.12 ./bowsim-<version>-py3-none-any.whl`,
+then `bowsim-gui` (and `bowsim-gui --install-launcher` for the menu entry on Linux).
+
+**From the sources** (needs [git](https://git-scm.com/) and [uv](https://docs.astral.sh/uv/)):
+
+```sh
+git clone https://github.com/coulisse/bowsim.git
+cd bowsim
+uv sync
+uv run bowsim-gui                       # or ./run.sh (run.bat on Windows)
+uv run bowsim-gui --install-launcher    # Linux: menu entry and icon
+```
+
+A release is made by setting `version` in `pyproject.toml` and pushing the matching `v<version>` tag: GitHub Actions
+runs the tests, builds and checks both packages and publishes them. Run by hand (`Actions > Release > Run workflow`)
+it builds them without publishing. Local build: `uv run --group packaging python packaging/build.py` (needs
+`appimagetool` on Linux or Inno Setup 6 on Windows).
 
 - Linux or Windows, [uv](https://docs.astral.sh/uv/), Python 3.12 (pinned in `.python-version`; uv downloads it if missing; the tests also passed with 3.15).
 - The NEC-2 solver is **PyNEC**, installed by `uv sync`: no external program is needed, on Linux and Windows.
@@ -334,7 +367,7 @@ uv run bowsim import-nec model.nec --out imported.json
 
 ## Validation
 
-Run on Python 3.12 with PyNEC 2.4.1: 661 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
+Run on Python 3.12 with PyNEC 2.4.1: 663 tests passed, 3 skipped (the PyNEC-against-nec2++ comparisons, which need nec2++); the three skipped need nec2++ 2.3.5 and were not re-run with it this time (GUI tests run on a virtual X display). Tests use synthetic
 elevation and building data and need no network.
 
 | Check | Expected | Obtained | Tolerance |

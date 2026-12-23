@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added (installers)
+- A `v*` tag now also builds a Windows setup program (PyInstaller, Inno Setup) and a Linux AppImage, each checked
+  with a self-test before the release is published. README: installation instructions.
+
 ### Added (comparison, report, icon)
 - `Compare` view: kept simulation runs of one or more antennas side by side, with CSV export; `Keep results for
   comparison` keeps the whole run (formerly "Pin for comparison", one frequency) and overlays it on `Pattern` and

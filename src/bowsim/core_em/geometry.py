@@ -5,8 +5,10 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
+from bowsim.paths import FROZEN
 
-@njit(cache=True)
+
+@njit(cache=not FROZEN)  # the cache needs the source files
 def segment_distance(p1: np.ndarray, q1: np.ndarray, p2: np.ndarray, q2: np.ndarray) -> float:
     """Minimum distance between segments p1-q1 and p2-q2 (C. Ericson, Real-Time Collision Detection, 5.1.9)."""
     d1, d2, r = q1 - p1, q2 - p2, p1 - p2
@@ -28,7 +30,7 @@ def segment_distance(p1: np.ndarray, q1: np.ndarray, p2: np.ndarray, q2: np.ndar
     return np.sqrt(diff @ diff)
 
 
-@njit(cache=True)
+@njit(cache=not FROZEN)  # the cache needs the source files
 def close_pairs(starts: np.ndarray, ends: np.ndarray, radii: np.ndarray, nodes: np.ndarray, factor: float) -> np.ndarray:
     """Index pairs of segments that share no node but whose axes are closer than factor*max radius."""
     n = starts.shape[0]
@@ -46,7 +48,7 @@ def close_pairs(starts: np.ndarray, ends: np.ndarray, radii: np.ndarray, nodes: 
     return out
 
 
-@njit(cache=True)
+@njit(cache=not FROZEN)  # the cache needs the source files
 def edge_collides(a: np.ndarray, b: np.ndarray, radius: float, starts: np.ndarray, ends: np.ndarray,
                   radii: np.ndarray, count: int, factor: float) -> bool:
     """True if edge a-b overlaps, or passes within ``factor`` radii of, one of the first ``count`` edges.

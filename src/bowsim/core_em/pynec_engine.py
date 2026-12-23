@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from bowsim import paths
 from bowsim.core_em.engine import EngineError, NecEngine, wait_for
 from bowsim.core_em.parser import NecResult
 
@@ -199,6 +200,16 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+WORKER_FLAG = "--pynec-worker"
+
+
+def worker_command() -> list[str]:
+    """How to start this module in a process of its own; a packaged program calls itself (see packaging/entry.py)."""
+    if paths.FROZEN:
+        return [sys.executable, WORKER_FLAG]
+    return [sys.executable, "-I", "-m", "bowsim.core_em.pynec_engine"]
+
+
 class PyNecEngine(NecEngine):
     """Same interface as the external-program engine, solving with PyNEC in a worker process."""
 
@@ -213,8 +224,8 @@ class PyNecEngine(NecEngine):
             source, output, log = Path(directory, "model.nec"), Path(directory, "result.npz"), Path(directory, "log.txt")
             source.write_text(deck, encoding="ascii")
             with log.open("w") as stderr:
-                proc = subprocess.Popen([sys.executable, "-I", "-m", "bowsim.core_em.pynec_engine", str(source),
-                                         str(output)], stdout=stderr, stderr=stderr, cwd=directory)
+                proc = subprocess.Popen([*worker_command(), str(source), str(output)], stdout=stderr, stderr=stderr,
+                                        cwd=directory)
                 wait_for(proc, self.cancel, self.timeout_s)
             if proc.returncode != 0 or not output.exists():
                 raise EngineError(f"PyNEC failed (exit {proc.returncode}): {log.read_text(errors='replace').strip()[-800:]}")
