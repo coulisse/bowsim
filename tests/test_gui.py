@@ -12,9 +12,11 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QLabel, QMessageBox
 
 from bowsim.gui import items as scene
-from bowsim.gui.document import Document
+from bowsim.gui.document import LAYERS, Document
+from bowsim.gui.items import LAYER_OF, Item
 from bowsim.gui.main import MainWindow
 from bowsim.gui.plots import TERRAIN_HEIGHTS, beamwidth
+from bowsim.gui.workspace import ANTENNA_LAYERS, STATION_LAYERS
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -718,3 +720,48 @@ def test_cable_of_an_antenna_starts_at_the_shack_of_its_station(points, path):
 
     assert doc.project.rf_station.coax.path_xyz == path
     assert doc.project.rf_station.shack_xyz == (0.0, 0.0, 1.0)
+
+
+@pytest.mark.parametrize(("text", "offset"), [("@10,5", (10, 5, 0)), ("@10,5,2", (10, 5, 2)),
+                                              ("@10<90", (10, 0, 0)), ("@10<0,3", (0, 10, 3))])
+def test_typed_point_relative_to_the_last_one(window, text, offset):
+    window.set_tool("wire")
+    canvas = window.views["plan"]
+    window.click(canvas, np.array([1.0, 2.0, 8.0]), None)
+
+    window.entry.setText(text)
+    window.numeric_entry()
+
+    antenna = window.doc.project.antenna
+    end = next(n.xyz for n in antenna.nodes if n.id == antenna.conductors[-1].to)
+    assert np.allclose(end, np.array([1.0, 2.0, 8.0]) + offset)
+    assert window.entry.text() == ""
+
+
+@pytest.mark.parametrize("text", ["@10", "@1,2,3,4", "@a,b"])
+def test_wrong_typed_point_is_kept_and_reported(window, text):
+    window.set_tool("wire")
+    canvas = window.views["plan"]
+    window.click(canvas, np.array([1.0, 2.0, 8.0]), None)
+
+    window.entry.setText(text)
+    window.numeric_entry()
+
+    assert len(canvas.points) == 1
+    assert window.entry.text() == text
+    assert "@dx,dy" in window.statusBar().currentMessage()
+
+
+def test_station_lines_are_thinner_than_the_antenna(window):
+    canvas = window.views["plan"]
+    building, wire = Item(("building", "b"), []), Item(("conductor", "w"), [])
+
+    assert canvas.line_width(building) < canvas.line_width(wire)
+    assert canvas.line_width(building) < canvas.line_width(building, selected=True)
+
+
+def test_every_kind_of_item_has_a_layer_in_one_workspace():
+    for kind, layer in LAYER_OF.items():
+        assert (layer in STATION_LAYERS) != (layer in ANTENNA_LAYERS), kind
+    assert LAYER_OF["zone"] in STATION_LAYERS and LAYER_OF["boundary"] in STATION_LAYERS
+    assert set(LAYER_OF.values()) <= set(LAYERS)

@@ -26,6 +26,7 @@ COLOURS = {"building": "#ad1457", "pv": "#1a237e", "downpipe": "#546e7a", "obsta
 MATERIAL = {"reinforced_concrete": "#9e9e9e", "brick": "#c1694f", "wood": "#a67c52", "metal_frame": "#78909c"}
 MY_HOUSE = "#1e6fd9"
 PIXELS = 9  # pick and snap radius
+ANTENNA_KINDS = {"node", "conductor", "load", "feed", "source", "cable", "choke", "radial", "anchor"}
 
 
 def _imported(item) -> bool:
@@ -180,6 +181,12 @@ class Canvas(QWidget):
         return self.colours or theme.colours()
 
     # --- painting --------------------------------------------------------
+    def line_width(self, item, selected: bool = False) -> int:
+        """The station is drawn thinner than the antenna, which has to stand out against it."""
+        if item.ref[0] in ANTENNA_KINDS:
+            return 4 if selected else 2
+        return 3 if selected else 1
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -198,12 +205,13 @@ class Canvas(QWidget):
             if kind == "building" and item.ref not in errors:
                 colour = QColor(MY_HOUSE if house else
                                 MATERIAL[scene.model_of(self.doc.project, item.ref).wall_material])
-            painter.setPen(QPen(colour, 4 if selected else 2,
+            width = self.line_width(item, selected)
+            painter.setPen(QPen(colour, width,
                                 Qt.PenStyle.DashLine if kind == "box" else Qt.PenStyle.SolidLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             path = [self.to_screen(p) for p in self.outline(item)]
             if kind in ("zone", "boundary") and self.projection == "plan":
-                painter.setPen(QPen(colour, 4 if selected else 2, Qt.PenStyle.DashLine))
+                painter.setPen(QPen(colour, width, Qt.PenStyle.DashLine))
                 if kind == "zone":
                     painter.setBrush(QColor(46, 157, 58, 45))
                     painter.drawPolygon(QPolygonF(path))
@@ -215,7 +223,7 @@ class Canvas(QWidget):
                 painter.drawPolygon(QPolygonF(path))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
             if kind == "earthwork" and self.projection == "plan":
-                painter.setPen(QPen(colour, 4 if selected else 2, Qt.PenStyle.DashLine))
+                painter.setPen(QPen(colour, width, Qt.PenStyle.DashLine))
                 e = scene.model_of(self.doc.project, item.ref)
                 if e.inner_m:
                     centre = self.to_screen(item.points[0])
@@ -271,7 +279,7 @@ class Canvas(QWidget):
     def _terrain(self, painter) -> None:
         profile = self.ground_profile()
         if profile is not None:
-            painter.setPen(QPen(QColor(GROUND), 2))
+            painter.setPen(QPen(QColor(GROUND), 1))
             painter.drawPolyline(QPolygonF([self.to_screen(p) for p in profile]))
 
     def _roof(self, painter, building, outline) -> None:
@@ -287,13 +295,13 @@ class Canvas(QWidget):
             painter.setBrush(tint)
             painter.drawPolygon(QPolygonF(outline))
             painter.setBrush(brush)
-            painter.setPen(QPen(QColor(ROOF), 1.5))
+            painter.setPen(QPen(QColor(ROOF), 1))
         for a, b in edges:
             painter.drawLine(self.to_screen(a), self.to_screen(b))
         if self.projection == "plan":
             painter.setPen(pen)  # the walls keep their colour, which tells your house from the others
             painter.drawPolyline(QPolygonF(outline))
-            painter.setPen(QPen(QColor(RIDGE), 4))
+            painter.setPen(QPen(QColor(RIDGE), 2))
             for a, b in ridge_edges(building, edges):
                 painter.drawLine(self.to_screen(a), self.to_screen(b))
         painter.setPen(pen)

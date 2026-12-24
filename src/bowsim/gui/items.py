@@ -27,7 +27,7 @@ from bowsim.schema.models import (
     Zone,
 )
 
-LAYER_OF = {"building": "buildings", "pv": "buildings", "downpipe": "buildings", "zone": "anchors", "boundary": "anchors", "feature": "buildings", "obstacle": "obstacles", "earthwork": "obstacles",
+LAYER_OF = {"building": "buildings", "pv": "buildings", "downpipe": "buildings", "zone": "zones", "boundary": "zones", "feature": "buildings", "obstacle": "obstacles", "earthwork": "obstacles",
             "anchor": "anchors", "box": "forbidden", "node": "antenna", "conductor": "antenna", "load": "antenna",
             "feed": "antenna", "source": "antenna", "cable": "cable", "choke": "cable", "radial": "cable",
             "shack": "station"}

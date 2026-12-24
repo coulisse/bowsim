@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed (zones)
+- Installation zones and the property boundary are shown again while the station is edited (layer `zones`).
+
+### Changed (2D views)
+- The station (buildings, roofs, obstacles, ground) is drawn with thinner lines than the antenna.
+
+### Fixed (typed points)
+- `Enter point` accepts `@dx,dy[,dz]` (east, north, up from the last point) besides `@length<azimuth[,dz]`,
+  and an entry it cannot read is reported next to the field.
+
 ### Added (2D Drawing, roof orientation, full screen)
 - A roof can be turned: `Turn roof left/right` and `Roof along walls` in the building editor (`ridge_angle_deg`);
   `Rotate left/right` turns it with the house. The turned shape is the one simulated.

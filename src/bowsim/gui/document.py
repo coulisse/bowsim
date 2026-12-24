@@ -11,7 +11,7 @@ from bowsim.schema.station import Station
 
 Ref = tuple[str, object]  # (kind, id or index)
 
-LAYERS = ("buildings", "obstacles", "anchors", "forbidden", "antenna", "cable", "station")
+LAYERS = ("buildings", "obstacles", "anchors", "zones", "forbidden", "antenna", "cable", "station")
 
 
 def new_project() -> Project:

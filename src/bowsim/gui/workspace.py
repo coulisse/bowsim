@@ -20,7 +20,7 @@ from bowsim.schema.station import Library, Station, read_station
 STATION_FILES = "BowSim stations (*.bws *.json);;All files (*)"
 STATION_TOOLS = {"earthwork", "origin", "zone", "boundary", "building", "ridge", "fence", "pool", "pv", "downpipe", "tree", "pole", "overhead_line", "box", "shack"}
 ANTENNA_TOOLS = {"cable", "wire", "feed", "coil", "trap", "capacitor", "resistor", "source", "stub", "choke", "radial", "anchor"}
-STATION_LAYERS = ("buildings", "obstacles", "forbidden", "station")
+STATION_LAYERS = ("buildings", "obstacles", "zones", "forbidden", "station")
 ANTENNA_LAYERS = ("antenna", "cable", "anchors")
 
 

@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QToolBar,
+    QToolTip,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -502,7 +503,7 @@ class MainWindow(Workspaces, QMainWindow):
         self.height_box.setRange(0, 500)
         self.height_box.setValue(8.0)
         self.entry = QLineEdit()
-        self.entry.setPlaceholderText("x,y[,z]  or  @length<azimuth[,dz]")
+        self.entry.setPlaceholderText("x,y[,z]  @dx,dy[,dz]  @len<az[,dz]")
         self.entry.setMaximumWidth(230)
         self.entry.returnPressed.connect(self.numeric_entry)
         self.grid_box.valueChanged.connect(lambda _: [v.update() for v in self.views.values()])
@@ -1028,11 +1029,16 @@ class MainWindow(Workspaces, QMainWindow):
         canvas.update()
 
     def numeric_entry(self) -> None:
-        """Add a point by coordinates, or relative to the last one as @length<azimuth[,dz]."""
+        """Add a point by coordinates, or relative to the last one as @dx,dy[,dz] or @length<azimuth[,dz]."""
         canvas = next((c for c in self.views.values() if c.points), self.views["plan"])
         text = self.entry.text().strip()
         try:
-            if text.startswith("@"):
+            if text.startswith("@") and "<" not in text:
+                offset = [units.from_display(float(v)) for v in text[1:].split(",")]
+                if len(offset) not in (2, 3):
+                    raise ValueError
+                point = canvas.points[-1] + (offset if len(offset) == 3 else [*offset, 0.0])
+            elif text.startswith("@"):
                 length, rest = text[1:].split("<")
                 azimuth, *dz = rest.split(",")
                 last = canvas.points[-1]
@@ -1045,7 +1051,9 @@ class MainWindow(Workspaces, QMainWindow):
                     raise ValueError
                 point = np.array(values if len(values) == 3 else [*values, self.work_height()], float)
         except (ValueError, IndexError):
-            self.doc.message.emit("Type x,y[,z], or @length<azimuth after a first point")
+            hint = "Type x,y[,z]; after a first point also @dx,dy[,dz] or @length<azimuth[,dz]"
+            self.doc.message.emit(hint)
+            QToolTip.showText(self.entry.mapToGlobal(self.entry.rect().topLeft()), hint, self.entry)
             return
         if self.tool == "select":
             selected = [r for r in self.doc.selection if r[0] in ("node", "anchor", "shack")]
