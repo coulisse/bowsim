@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
@@ -16,6 +15,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from bowsim.gui.flow import FlowLayout
 
 
 class _Pane(QFrame):
@@ -88,10 +89,9 @@ class ViewArea(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
-        self.bar = QHBoxLayout()
+        self.bar = FlowLayout()  # wraps: the buttons must not dictate how narrow the window can be
         self.bar.setContentsMargins(4, 2, 4, 0)
         self.bar.setSpacing(2)
-        self.bar.addStretch(1)
         self.split_box = QCheckBox("Two views")
         self.split_box.setToolTip("Show a second view next to the first one; each pane then has its own chooser")
         self.bar.addWidget(self.split_box)
@@ -166,7 +166,7 @@ class ViewArea(QWidget):
 
     def add_to_bar(self, widget: QWidget) -> None:
         """Put a widget after the view buttons, before the space that precedes the layout boxes."""
-        self.bar.insertWidget(self.bar.indexOf(self.split_box) - 1, widget)
+        self.bar.insertWidget(self.bar.indexOf(self.split_box), widget)
 
     def names(self, group: str | None = None) -> list[str]:
         return [n for n, (_, _, g) in self._views.items() if group is None or g == group]

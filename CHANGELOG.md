@@ -14,6 +14,7 @@
 - The properties keep their scroll position while a value is changed.
 - A pool on raised ground is shown above it in the 3D view.
 - A turned roof no longer stops the simulation with "building and building overlap".
+- The window can be made narrow: the view buttons wrap onto more lines.
 - `View > Full screen` (F11), without menus and toolbar.
 - `2D Drawing` (F4): top, front, right and isometric 3D views of the same size. The 2D views stay aligned, move and zoom together, show
   where the pointer is and share the wire or cable being drawn; a point placed in Plan takes its height from a

@@ -183,3 +183,16 @@ def test_the_light_theme_does_not_follow_a_dark_system(qtbot, monkeypatch):
         assert theme.dark()
     finally:
         theme.apply(before)
+
+
+@pytest.mark.parametrize("quad", [False, True])
+def test_the_window_can_be_made_narrow(window, qtbot, quad):
+    window.area.set_quad(quad)
+    qtbot.wait(20)
+
+    assert window.minimumSizeHint().width() < 1000
+    window.resize(960, 800)
+    qtbot.waitUntil(lambda: window.width() == 960, timeout=2000)
+    if not quad:  # wrapped, not cut: every view button stays inside the view area
+        shown = [b for b in window.area._buttons.values() if b.isVisible()]
+        assert shown and all(window.area.rect().contains(b.geometry()) for b in shown)
