@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from bowsim import units
 from bowsim.core_em import world_gain
 from bowsim.core_em.export import PLAIN_NUMBERS
+from bowsim.schema.catalogues import BANDS
 from bowsim.terrain_gis import earthworks
 
 matplotlib.rcParams.update(PLAIN_NUMBERS)
@@ -49,6 +50,72 @@ def plain_log_axis(axis) -> None:
 
     axis.set_major_formatter(FuncFormatter(text))
     axis.set_minor_formatter(FuncFormatter(text))
+
+
+SWR_TICKS = (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200, 300, 500, 700, 1000, 2000, 5000)
+
+
+def band_groups(frequencies) -> list[tuple[int | None, list[float]]]:
+    """Frequencies gathered by the amateur band they fall in (None: outside all of them), lowest first."""
+    groups: dict[int | None, list[float]] = {}
+    for f in sorted(set(frequencies)):
+        band = next((b for b, (low, high) in BANDS.items() if low - 1e-6 <= f <= high + 1e-6), None)
+        groups.setdefault(band, []).append(f)
+    return sorted(groups.items(), key=lambda g: g[1][0])
+
+
+def band_figure(figure: Figure, series: list[tuple[str, str, list[float], list[float]]], labelled: int, text) -> list:
+    """One panel per band sharing the value axis; ``series`` is (label, line style, MHz, values), the first
+    ``labelled`` of them with their values, written by ``text``, on the points. Returns the panels."""
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+    groups = band_groups(f for _, _, frequencies, _ in series for f in frequencies)
+    axes = figure.subplots(1, len(groups), sharey=True, squeeze=False)[0]
+    for axis, (band, frequencies) in zip(axes, groups):
+        first, last = BANDS[band] if band else (frequencies[0], frequencies[-1])
+        first, last = min(first, frequencies[0]), max(last, frequencies[-1])
+        margin = max((last - first) * 0.18, 0.01)
+        axis.set_xlim(first - margin, last + margin)
+        if band:
+            axis.axvspan(*BANDS[band], alpha=0.08, color="tab:green")
+        axis.set_title(f"{band} m" if band else "out of band", fontsize=9)
+        for number, (label, style, fs, values) in enumerate(series):
+            points = sorted((f, v) for f, v in zip(fs, values) if f in frequencies)
+            if not points:
+                axis.plot([], [], style, color=f"C{number}", label=label)
+                continue
+            axis.plot(*zip(*points), style, color=f"C{number}", label=label)
+            if number >= labelled:
+                continue
+            # crowded sweeps keep only the ends and the lowest value
+            shown = points if len(points) <= 5 else {points[0], points[-1], min(points, key=lambda p: p[1])}
+            for f, v in shown:
+                axis.annotate(text(v), (f, v), textcoords="offset points", xytext=(0, 7 if number == 0 else -13),
+                              ha="center", fontsize=8, color=f"C{number}")
+        ticks = frequencies if len(frequencies) <= 5 else MaxNLocator(4).tick_values(first, last)
+        axis.set_xticks([t for t in ticks if first - margin <= t <= last + margin])
+        axis.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.4g}" if v < 10 else f"{v:.5g}"))
+        axis.tick_params(axis="x", labelsize=8, labelrotation=45)
+        axis.grid(alpha=0.35)
+    figure.supxlabel("MHz", fontsize=9)
+    figure.legend(*axes[0].get_legend_handles_labels(), loc="outside upper center", fontsize=8)
+    return list(axes)
+
+
+def swr_figure(figure: Figure, series: list[tuple[str, str, list[float], list[float]]], labelled: int) -> None:
+    from matplotlib.ticker import FixedLocator, MaxNLocator, NullFormatter
+
+    values = [v for *_, swr in series for v in swr]
+    low, high = max(min(values) / 1.08, 1.0), max(max(values) * 1.12, 2.0)
+    scale = band_figure(figure, series, labelled, lambda v: f"{v:.2f}" if v < 10 else f"{v:.1f}")[0]
+    scale.set_yscale("log")
+    scale.set_ylim(low, high)
+    # a narrow range reads best with evenly stepped values
+    scale.yaxis.set_major_locator(MaxNLocator(nbins=14, steps=[1, 2, 2.5, 5, 10]) if high / low < 5
+                                  else FixedLocator(SWR_TICKS))
+    plain_log_axis(scale.yaxis)
+    scale.yaxis.set_minor_formatter(NullFormatter())
+    scale.set_ylabel("SWR")
 
 
 def coastline() -> list[np.ndarray]:
@@ -512,6 +579,8 @@ class LineChart(Chart):
             self._terrain(results)
         elif results and self.kind == "world":
             self._world()
+        elif results and self.kind in ("swr", "rx"):  # these make their own panels
+            getattr(self, f"_{self.kind}")(results)
         elif results:
             getattr(self, f"_{self.kind}")(self.figure.add_subplot(), results)
         self.canvas.draw_idle()
@@ -603,34 +672,33 @@ class LineChart(Chart):
                        fontsize=9)
         axis.tick_params(labelsize=8)
 
-    def _swr(self, axis, results) -> None:
+    def _swr(self, results) -> None:
         f = [r.f_mhz for r in results]
         feed, radio = [r.full.swr_feed for r in results], [r.full.swr_shack for r in results]
-        axis.plot(f, feed, "o-", label="at the feedpoint (after transformer)")
-        axis.plot(f, radio, "s-", label="at the radio end of the line")
+        series = [("at the feedpoint (after transformer)", "o-", f, feed),
+                  ("at the radio end of the line", "s-", f, radio)]
         kept: dict[str, list] = {}
         for name, r in self.window_.pinned:
             if all(r is not current for current in results):
                 kept.setdefault(name, []).append(r)
-        for name, run in kept.items():
-            run = sorted(run, key=lambda r: r.f_mhz)
-            axis.plot([r.f_mhz for r in run], [r.full.swr_feed for r in run], "x--",
-                      label=f"kept: {name}, at the feedpoint")
-        axis.set_xlabel("MHz")
-        axis.set_ylabel("SWR")
-        axis.set_yscale("log")
-        plain_log_axis(axis.yaxis)
-        axis.legend()
+        series += [(f"kept: {name}, at the feedpoint", "x--", [r.f_mhz for r in run], [r.full.swr_feed for r in run])
+                   for name, run in kept.items()]
+        swr_figure(self.figure, series, labelled=2)
         self.rows = [["f_mhz", "swr_feed", "swr_radio"], *zip(f, feed, radio)]
 
-    def _rx(self, axis, results) -> None:
+    def _rx(self, results) -> None:
+        from matplotlib.ticker import MaxNLocator
+
         f = [r.f_mhz for r in results]
         rx = [r.full.z_feed for r in results]
-        axis.plot(f, [z.real for z in rx], "o-", label="R")
-        axis.plot(f, [z.imag for z in rx], "s-", label="X")
-        axis.set_xlabel("MHz")
-        axis.set_ylabel("Feedpoint impedance after transformer (Ω)")
-        axis.legend()
+        series = [("R", "o-", f, [z.real for z in rx]), ("X", "s-", f, [z.imag for z in rx])]
+        panels = band_figure(self.figure, series, 2, lambda v: f"{v:.0f}" if abs(v) >= 100 else f"{v:.1f}")
+        low, high = panels[0].get_ylim()
+        panels[0].set_ylim(low - (high - low) * 0.06, high + (high - low) * 0.06)  # room for the values
+        panels[0].yaxis.set_major_locator(MaxNLocator(nbins=14, steps=[1, 2, 2.5, 5, 10]))
+        for panel in panels:
+            panel.axhline(0, color="grey", linewidth=1)  # resonance is where X crosses it
+        panels[0].set_ylabel("Feedpoint impedance after transformer (Ω)")
         self.rows = [["f_mhz", "r_ohm", "x_ohm"], *[(a, z.real, z.imag) for a, z in zip(f, rx)]]
 
     def _losses(self, axis, results) -> None:
@@ -639,6 +707,8 @@ class LineChart(Chart):
         names = list(budget)
         axis.barh(names, [budget[n] for n in names])
         axis.invert_yaxis()
+        axis.grid(axis="x", alpha=0.35)
+        axis.set_axisbelow(True)
         axis.set_xlabel(f"Watts at {r.f_mhz:g} MHz (total = TX power)")
         for i, n in enumerate(names):
             axis.text(budget[n], i, f" {budget[n]:.1f}", va="center", fontsize=8)
@@ -659,4 +729,5 @@ class LineChart(Chart):
             self.rows += [[source, float(d), float(a)] for d, a in zip(distance, amps)]  # the CSV stays in metres
         axis.set_xlabel(f"Distance along the conductor ({units.length_symbol()})")
         axis.set_ylabel("Current (A rms at TX power)")
+        axis.grid(alpha=0.35)
         axis.legend()

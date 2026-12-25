@@ -8,6 +8,8 @@ HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solve
 
 ## Status
 
+**Alpha (`0.1.0a1`), for testing:** expect bugs, and check the results before you cut wire or climb.
+
 | Milestone | State |
 | :-- | :-- |
 | M0: repository, licences | Complete |
@@ -201,7 +203,8 @@ uv run bowsim-gui --install-launcher    # Linux: menu entry and icon
 
 A release is made by setting `version` in `pyproject.toml` and pushing the matching `v<version>` tag: GitHub Actions
 runs the tests, builds and checks both packages and publishes them. Run by hand (`Actions > Release > Run workflow`)
-it builds them without publishing. Local build: `uv run --group packaging python packaging/build.py` (needs
+it builds them without publishing. Versions with an `a`, `b` or `rc` suffix are published as
+pre-releases. Local build: `uv run --group packaging python packaging/build.py` (needs
 `appimagetool` on Linux or Inno Setup 6 on Windows).
 
 - Linux or Windows, [uv](https://docs.astral.sh/uv/), Python 3.12 (pinned in `.python-version`; uv downloads it if missing; the tests also passed with 3.15).
@@ -318,6 +321,11 @@ is, and a wire or cable started in one continues in the others. To set a height 
 top view, then click the front or right view on its dotted vertical line. Click a view's title to show it alone.
 `F11` switches full screen on and off, hiding the menus and the toolbar.
 In every 2D view a light cross follows the pointer.
+
+The 2D views stand square to the walls of your house (`View > Align 2D views to house walls`, on by default; off
+keeps north up). In a turned plan an arrow shows north, and the snap grid follows the walls. `U` runs along the
+screen of the turned views, `V` across it; typed points and the `Plan` position in the status bar stay east (`X`)
+and north (`Y`).
 
 The `Plan` view tints pitched roofs and picks out their ridge in yellow; `Front` and `Side` show the roofs and
 the ground cut through the station.

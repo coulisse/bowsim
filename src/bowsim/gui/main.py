@@ -49,7 +49,7 @@ from bowsim.gui import dialogs, environment, icons, launcher, theme, tiles
 from bowsim.gui import items as scene
 from bowsim.gui.advisor import AdvisorDialog
 from bowsim.gui.building_editor import BuildingEditor
-from bowsim.gui.canvas import COLOURS, PIXELS, Canvas, link, unlink
+from bowsim.gui.canvas import COLOURS, PIXELS, Canvas, link, unlink, wall_angle
 from bowsim.gui.compare import CompareView, run_label
 from bowsim.gui.document import LAYERS, Document
 from bowsim.gui.forms import ModelForm, ground_picker, replace_form
@@ -174,6 +174,8 @@ class MainWindow(Workspaces, QMainWindow):
         self.worker: Simulation | None = None
         self.band_limits = dict(dialogs.BAND_LIMITS)
         self.settings = QSettings("BowSim", "BowSim")
+        self.align_views = self.settings.value("align_views", True, type=bool)
+        self._wall_angle: tuple = (None, 0.0)
         stored_unit = str(self.settings.value("length_unit", "m"))
         units.set_unit(stored_unit if stored_unit in units.UNITS else "m")
         theme.apply(str(self.settings.value("theme", "system")))
@@ -433,6 +435,10 @@ class MainWindow(Workspaces, QMainWindow):
         self._action(view, "2D Drawing (four views)", lambda: self.area.set_quad(not self.area.is_quad()), "F4")
         self._action(view, "Two views side by side", lambda: self.area.set_two_views(not self.area.two_views()),
                      "Ctrl+\\")
+        self.align_action = self._action(view, "Align 2D views to house walls", self.toggle_align)
+        self.align_action.setCheckable(True)
+        self.align_action.setChecked(self.align_views)
+        self.align_action.setStatusTip("Turn the plan and the elevations so your house stands square on the screen")
         fit_action = self._action(view, "Fit all", self.fit, "Ctrl+0")
         view.addSeparator()
         panels = view.addMenu("Panels")
@@ -823,6 +829,25 @@ class MainWindow(Workspaces, QMainWindow):
             roof = next(x for x in self.doc.project.environment.buildings if x.id == building.id).roof
             self.doc.message.emit(f"{roof.type.capitalize()} roof of {building.id}: ridge at "
                                   f"{units.fmt(roof.ridge_height_m, 4)} (change the height in the building editor)")
+
+    def toggle_align(self) -> None:
+        self.align_views = self.align_action.isChecked()
+        self.settings.setValue("align_views", self.align_views)
+        for canvas in self.views.values():
+            canvas.cancel()
+            canvas.fit()
+
+    def view_angle(self) -> float:
+        """How far the 2D views are turned from north, to stand square to the walls of your house."""
+        if not self.align_views:
+            return 0.0
+        house = next((b for b in self.doc.project.environment.buildings if b.is_host), None)
+        if house is None:
+            return 0.0
+        key = tuple(map(tuple, house.footprint_xy))
+        if self._wall_angle[0] != key:
+            self._wall_angle = (key, wall_angle(key))
+        return self._wall_angle[1]
 
     def toggle_full_screen(self) -> None:
         full = Qt.WindowState.WindowFullScreen

@@ -1,9 +1,11 @@
 """GUI interaction tests (pytest-qt). They need a display: use xvfb-run on a headless machine."""
 
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
 if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
     pytest.skip("GUI tests need a display (xvfb-run)", allow_module_level=True)
@@ -15,7 +17,7 @@ from bowsim.gui import items as scene
 from bowsim.gui.document import LAYERS, Document
 from bowsim.gui.items import LAYER_OF, Item
 from bowsim.gui.main import MainWindow
-from bowsim.gui.plots import TERRAIN_HEIGHTS, beamwidth
+from bowsim.gui.plots import TERRAIN_HEIGHTS, beamwidth, swr_figure
 from bowsim.gui.workspace import ANTENNA_LAYERS, STATION_LAYERS
 
 LEFT = Qt.MouseButton.LeftButton
@@ -765,3 +767,38 @@ def test_every_kind_of_item_has_a_layer_in_one_workspace():
         assert (layer in STATION_LAYERS) != (layer in ANTENNA_LAYERS), kind
     assert LAYER_OF["zone"] in STATION_LAYERS and LAYER_OF["boundary"] in STATION_LAYERS
     assert set(LAYER_OF.values()) <= set(LAYERS)
+
+
+def test_swr_chart_has_one_gridded_panel_per_band_with_values():
+    figure = Figure(layout="constrained")
+    f = [14.1, 7.0, 7.1, 7.2, 9.0]
+
+    swr_figure(figure, [("feed", "o-", f, [40.2, 70.9, 68.4, 65.3, 1.5])], labelled=1)
+
+    assert [a.get_title() for a in figure.axes] == ["40 m", "out of band", "20 m"]
+    forty = figure.axes[0]
+    assert [t.get_text() for t in forty.texts] == ["70.9", "68.4", "65.3"]
+    assert list(forty.get_xticks()) == [7.0, 7.1, 7.2]
+    assert forty.xaxis.get_gridlines()[0].get_visible()
+    assert [t.get_text() for t in figure.axes[1].texts] == ["1.50"]
+
+
+def test_long_sweep_labels_only_ends_and_best_match():
+    figure = Figure()
+    f = [14.0 + 0.035 * i for i in range(11)]
+
+    swr_figure(figure, [("feed", "o-", f, [abs(x - 14.14) + 1.1 for x in f])], labelled=1)
+
+    assert len(figure.axes[0].texts) == 3
+
+
+def test_impedance_chart_is_split_by_band_with_grid_and_values(window):
+    result = SimpleNamespace(f_mhz=7.1, full=SimpleNamespace(z_feed=complex(52.5, -310.0)))
+    chart = window.charts["rx"]
+    chart.figure.clear()
+
+    chart._rx([result])
+
+    panel, = chart.figure.axes
+    assert panel.get_title() == "40 m" and panel.xaxis.get_gridlines()[0].get_visible()
+    assert [t.get_text() for t in panel.texts] == ["52.5", "-310"]

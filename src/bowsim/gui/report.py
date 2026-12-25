@@ -23,7 +23,7 @@ from bowsim.core_em.export import write_png
 from bowsim.gui import theme
 from bowsim.gui.canvas import Canvas
 from bowsim.gui.compare import COLUMNS, compare_rows
-from bowsim.gui.plots import plain_log_axis
+from bowsim.gui.plots import swr_figure
 from bowsim.schema.models import Project
 
 IMAGE_WIDTH = 680  # points on an A4 page at the resolution used for the PDF
@@ -95,6 +95,7 @@ def drawings(window) -> dict[str, bytes]:
     for projection in ("plan", "front", "side"):
         canvas = Canvas(window.doc, window, projection)
         canvas.colours, canvas.show_map = theme.LIGHT, False
+        canvas.aligned = False  # the report says east and north
         canvas.resize(900, 600)
         canvas.fit(skip=SURROUNDINGS)
         out[projection] = _png_of_widget(canvas)
@@ -108,14 +109,9 @@ def charts(window) -> dict[str, bytes]:
     with matplotlib.rc_context({**matplotlib.rcParamsDefault, "backend": matplotlib.rcParams["backend"]}):
         results = window.results
         figure = Figure(figsize=(9, 4), layout="constrained")
-        axis = figure.add_subplot()
-        axis.plot([r.f_mhz for r in results], [r.full.swr_feed for r in results], "o-", label="at the feedpoint")
-        axis.plot([r.f_mhz for r in results], [r.full.swr_shack for r in results], "s-", label="at the radio")
-        axis.set_xlabel("MHz")
-        axis.set_ylabel("SWR")
-        axis.set_yscale("log")
-        plain_log_axis(axis.yaxis)
-        axis.legend()
+        f = [r.f_mhz for r in results]
+        swr_figure(figure, [("at the feedpoint", "o-", f, [r.full.swr_feed for r in results]),
+                            ("at the radio", "s-", f, [r.full.swr_shack for r in results])], labelled=2)
         stream = io.BytesIO()
         figure.savefig(stream, format="png", dpi=110)
         out["swr"] = stream.getvalue()

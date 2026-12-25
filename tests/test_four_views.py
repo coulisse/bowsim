@@ -4,6 +4,7 @@ from PySide6.QtCore import QPoint, Qt
 
 from bowsim.gui.document import Document, new_project
 from bowsim.gui.main import MainWindow
+from bowsim.schema.models import Building
 
 
 @pytest.fixture
@@ -196,3 +197,52 @@ def test_the_window_can_be_made_narrow(window, qtbot, quad):
     if not quad:  # wrapped, not cut: every view button stays inside the view area
         shown = [b for b in window.area._buttons.values() if b.isVisible()]
         assert shown and all(window.area.rect().contains(b.geometry()) for b in shown)
+
+
+def turned_house(window, degrees: float):
+    a = np.radians(degrees)
+    corners = [(np.cos(a) * u - np.sin(a) * v, np.sin(a) * u + np.cos(a) * v)
+               for u, v in ((-5, -3), (5, -3), (5, 3), (-5, 3))]
+    window.doc.edit(lambda p: p.environment.buildings.append(Building(
+        id="house", footprint_xy=corners, eave_height_m=6.0, is_host=True)))
+    return corners
+
+
+@pytest.mark.parametrize("degrees", [0.0, 20.0, -35.0, 110.0])
+def test_views_stand_square_to_the_house(window, degrees):
+    corners = turned_house(window, degrees)
+    plan, front = window.views["plan"], window.views["front"]
+
+    seen = [plan.to_screen((x, y, 0.0)) for x, y in corners]
+
+    for a, b in zip(seen, seen[1:] + seen[:1], strict=True):
+        assert min(abs(a.x() - b.x()), abs(a.y() - b.y())) < 1e-6
+    # a facade is seen whole: two corners share each edge of the front view
+    assert len({round(front.to_screen((x, y, 0.0)).x(), 3) for x, y in corners}) == 2
+
+
+def test_turned_view_keeps_world_coordinates_and_snaps_along_the_walls(window):
+    turned_house(window, 20.0)
+    plan = window.views["plan"]
+    plan.scale, plan.centre = 20.0, np.array([0.0, 0.0])
+    window.grid_box.setValue(1.0)
+
+    point = (7.3, 4.1, 8.0)
+    assert np.allclose(plan.to_world(plan.to_screen(point), point), point)
+    snapped = plan.view(plan.snap(plan.to_screen(plan.world((8.2, 7.1, 8.0))))[0])
+
+    assert np.allclose(snapped, (8, 7, 8))
+
+
+def test_alignment_can_be_switched_off(window):
+    turned_house(window, 20.0)
+    assert np.degrees(window.view_angle()) == pytest.approx(20.0)
+
+    window.align_action.trigger()
+
+    assert window.view_angle() == 0.0 and window.views["plan"].title() == "Plan (X East, Y North)"
+    window.align_action.trigger()
+
+
+def test_no_house_keeps_north_up(window):
+    assert window.view_angle() == 0.0

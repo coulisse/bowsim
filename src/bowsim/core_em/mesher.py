@@ -280,12 +280,26 @@ def _distance_to_antenna(model: WireModel, points: np.ndarray) -> float:
 class _Grid:
     """Collects unique grid edges so that wires only meet at nodes."""
 
+    JOIN_M = 0.005  # walls and roof compute a shared corner separately, and may differ by a millimetre
+
     def __init__(self) -> None:
         self.edges: dict[tuple, tuple] = {}
+        self._nodes: dict[tuple[int, ...], list[tuple]] = {}
+
+    def node(self, p) -> tuple:
+        """The grid node at p: the one already there if it is within ``JOIN_M``."""
+        cell = np.floor(np.asarray(p, float) / self.JOIN_M).astype(int)
+        for offset in np.ndindex(3, 3, 3):
+            for found in self._nodes.get(tuple(cell + offset - 1), ()):
+                if np.linalg.norm(np.subtract(found, p)) <= self.JOIN_M:
+                    return found
+        new = tuple(np.round(p, 3))
+        self._nodes.setdefault(tuple(cell), []).append(new)
+        return new
 
     def edge(self, a: np.ndarray, b: np.ndarray, radius: float, sigma: float | None,
              r_per_m: float | None = None) -> None:
-        ka, kb = tuple(np.round(a, 3)), tuple(np.round(b, 3))
+        ka, kb = self.node(a), self.node(b)
         if ka != kb:
             self.edges[tuple(sorted((ka, kb)))] = (radius, sigma, r_per_m)
 

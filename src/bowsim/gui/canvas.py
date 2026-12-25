@@ -29,6 +29,17 @@ PIXELS = 9  # pick and snap radius
 ANTENNA_KINDS = {"node", "conductor", "load", "feed", "source", "cable", "choke", "radial", "anchor"}
 
 
+def wall_angle(footprint) -> float:
+    """Direction of the walls in radians from east towards north, within 45 degrees; longer walls weigh more."""
+    fp = np.array(footprint, float)[:, :2]
+    sides = np.roll(fp, -1, axis=0) - fp
+    # walls at right angles count as the same direction, hence the factor of four
+    turns = 4 * np.arctan2(sides[:, 1], sides[:, 0])
+    total = (np.linalg.norm(sides, axis=1) * np.exp(1j * turns)).sum()
+    angle = float(np.angle(total) / 4) if abs(total) > 1e-9 else 0.0
+    return 0.0 if abs(angle) < np.radians(0.05) else angle
+
+
 def _imported(item) -> bool:
     return item.ref[0] == "building" and str(item.ref[1]).startswith("osm_")
 
@@ -89,6 +100,7 @@ class Canvas(QWidget):
         self.pan_from = None
         self.colours: theme.Colours | None = None  # None follows the theme
         self.show_map = True
+        self.aligned = True  # turn with the house walls when the window asks for it
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumSize(250, 180)
@@ -136,19 +148,41 @@ class Canvas(QWidget):
             canvas.update()
 
     # --- coordinates -----------------------------------------------------
+    # The views may be turned: "view" coordinates run along the screen, everything else is east/north/up.
+    @property
+    def angle(self) -> float:
+        return self.window_.view_angle() if self.aligned else 0.0
+
+    def view(self, xyz) -> np.ndarray:
+        x, y, z = xyz
+        c, s = np.cos(self.angle), np.sin(self.angle)
+        return np.array([c * x + s * y, c * y - s * x, z], float)
+
+    def world(self, uvz) -> np.ndarray:
+        u, v, z = uvz
+        c, s = np.cos(self.angle), np.sin(self.angle)
+        return np.array([c * u - s * v, s * u + c * v, z], float)
+
+    def axis_names(self) -> str:
+        return "UVZ" if self.angle else "XYZ"
+
+    def _screen(self, u: float, v: float) -> QPointF:
+        return QPointF(self.width() / 2 + (u - self.centre[0]) * self.scale,
+                       self.height() / 2 - (v - self.centre[1]) * self.scale)
+
     def to_screen(self, xyz) -> QPointF:
         h, v = AXES[self.projection]
-        return QPointF(self.width() / 2 + (xyz[h] - self.centre[0]) * self.scale,
-                       self.height() / 2 - (xyz[v] - self.centre[1]) * self.scale)
+        seen = self.view(xyz)
+        return self._screen(seen[h], seen[v])
 
     def to_world(self, pos: QPointF, base=None) -> np.ndarray:
         """3D point under the cursor; the axis normal to the view is taken from ``base``."""
         h, v = AXES[self.projection]
-        out = np.array(base, float) if base is not None else np.array(
-            [0.0, 0.0, self.window_.work_height() if self.projection == "plan" else 0.0])
+        out = self.view(base if base is not None else
+                        (0.0, 0.0, self.window_.work_height() if self.projection == "plan" else 0.0))
         out[h] = self.centre[0] + (pos.x() - self.width() / 2) / self.scale
         out[v] = self.centre[1] - (pos.y() - self.height() / 2) / self.scale
-        return out
+        return self.world(out)
 
     def visible_items(self) -> list[scene.Item]:
         return [i for i in scene.items(self.doc.project) if scene.LAYER_OF[i.ref[0]] not in self.doc.hidden]
@@ -158,12 +192,17 @@ class Canvas(QWidget):
         points = list(item.points)
         if item.ref[0] == "box":
             a, b = item.points
-            h, v = AXES[self.projection]
+            if self.projection == "plan":
+                return [np.array([x, y, a[2]]) for x, y in ((a[0], a[1]), (b[0], a[1]), (b[0], b[1]),
+                                                            (a[0], b[1]), (a[0], a[1]))]
+            seen = np.array([self.view((x, y, a[2])) for x in (a[0], b[0]) for y in (a[1], b[1])])
+            depth, h = self.view(a), AXES[self.projection][0]
+            low, high = seen[:, h].min(), seen[:, h].max()
             corners = []
-            for ch, cv in ((a, a), (b, a), (b, b), (a, b), (a, a)):
-                p = a.copy()
-                p[h], p[v] = ch[h], cv[v]
-                corners.append(p)
+            for across, z in ((low, a[2]), (high, a[2]), (high, b[2]), (low, b[2]), (low, a[2])):
+                p = depth.copy()
+                p[h], p[2] = across, z
+                corners.append(self.world(p))
             return corners
         if item.radius and self.projection == "plan":
             angles = np.linspace(0, 2 * np.pi, 65)
@@ -172,7 +211,7 @@ class Canvas(QWidget):
             top = [p + [0, 0, item.height] for p in item.points]
             if item.closed:
                 h = AXES[self.projection][0]
-                low, high = (min(points, key=lambda p: p[h]), max(points, key=lambda p: p[h]))
+                low, high = (min(points, key=lambda p: self.view(p)[h]), max(points, key=lambda p: self.view(p)[h]))
                 return [low, high, high + [0, 0, item.height], low + [0, 0, item.height], low]
             return [points[0], top[0]]
         return points + points[:1] if item.closed else points
@@ -261,8 +300,27 @@ class Canvas(QWidget):
         self._axes(painter)
         painter.setPen(QColor(self._colours().text))
         _h, _v = AXES[self.projection]
-        painter.drawText(8, 16, {"plan": "Plan (X East, Y North)", "front": "Front elevation (X East, Z up)",
-                                 "side": "Side elevation (Y North, Z up)"}[self.projection])
+        painter.drawText(8, 16, self.title())
+        if self.angle and self.projection == "plan":
+            self._north(painter)
+
+    def title(self) -> str:
+        if not self.angle:
+            return {"plan": "Plan (X East, Y North)", "front": "Front elevation (X East, Z up)",
+                    "side": "Side elevation (Y North, Z up)"}[self.projection]
+        return {"plan": "Plan (along the house walls)", "front": "Front elevation (U along the walls, Z up)",
+                "side": "Side elevation (V across, Z up)"}[self.projection]
+
+    def _north(self, painter) -> None:
+        """A turned plan says where north went."""
+        base = QPointF(self.width() - 26, 40)
+        along = QPointF(np.sin(self.angle), -np.cos(self.angle))
+        painter.setPen(QPen(QColor(self._colours().text), 1.5))
+        painter.drawLine(base - along * 14, base + along * 14)
+        for side in (-0.5, 0.5):
+            across = QPointF(-along.y(), along.x())
+            painter.drawLine(base + along * 14, base + along * 6 + across * side * 10)
+        painter.drawText(base + along * 24 + QPointF(-4, 4), "N")
 
     def ground_profile(self) -> np.ndarray | None:
         """The ground of an elevation view, cut through the station: None in plan view or on flat ground."""
@@ -270,8 +328,9 @@ class Canvas(QWidget):
         if self.projection == "plan" or (dem is None and not edits):
             return None
         h, _ = AXES[self.projection]
-        points = np.zeros((self.width() // 3 + 2, 3))
-        points[:, h] = self.centre[0] + np.linspace(-0.5, 0.5, len(points)) * self.width() / self.scale
+        seen = np.zeros((self.width() // 3 + 2, 3))
+        seen[:, h] = self.centre[0] + np.linspace(-0.5, 0.5, len(seen)) * self.width() / self.scale
+        points = np.array([self.world(p) for p in seen])
         x, y = points[:, 0], points[:, 1]
         points[:, 2] = (dem.height(x, y) if dem else 0.0) + earthworks.height(edits, x, y)
         return points
@@ -312,14 +371,26 @@ class Canvas(QWidget):
         if source is None or origin is None or self.projection != "plan":
             return
         half = np.array([self.width(), self.height()]) / 2 / self.scale
-        lat, lon = enu.to_latlon(origin.lat, origin.lon, self.centre[0] + half[0] * np.array([-1, 1]),
-                                 self.centre[1] + half[1] * np.array([1, -1]))
+        corners = np.array([self.world((*(self.centre + half * sign), 0.0))
+                            for sign in ((-1, -1), (-1, 1), (1, -1), (1, 1))])
+        low, high = corners.min(axis=0), corners.max(axis=0)
+        lat, lon = enu.to_latlon(origin.lat, origin.lon, np.array([low[0], high[0]]), np.array([high[1], low[1]]))
         zoom = tiles.zoom_for(1 / (self.scale * self.devicePixelRatioF()), origin.lat)
         x0, y0 = tiles.tile_of(lat[0], lon[0], zoom)
         x1, y1 = tiles.tile_of(lat[1], lon[1], zoom)
         xs, ys = range(int(x0), int(x1) + 1), range(int(y0), int(y1) + 1)
-        if len(xs) * len(ys) > 80:
+        if len(xs) * len(ys) > 160:  # a turned view needs the tiles of a larger rectangle
             return
+        # tiles lie along north: draw them unturned and turn the painter about the station instead
+        pivot = self.to_screen((0.0, 0.0, 0.0))
+        painter.save()
+        painter.translate(pivot)
+        painter.rotate(np.degrees(self.angle))
+        painter.translate(-pivot)
+
+        def unturned(x: float, y: float) -> QPointF:
+            return pivot + QPointF(x * self.scale, -y * self.scale)
+
         for tx in xs:
             for ty in ys:
                 image = source.get(zoom, tx, ty)
@@ -329,8 +400,9 @@ class Canvas(QWidget):
                 x, y = enu.to_enu(origin.lat, origin.lon, [c[0] for c in corners], [c[1] for c in corners])
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
                 painter.setOpacity(0.85)
-                painter.drawImage(QRectF(self.to_screen((x[0], y[0], 0)), self.to_screen((x[1], y[1], 0))), image)
+                painter.drawImage(QRectF(unturned(x[0], y[0]), unturned(x[1], y[1])), image)
                 painter.setOpacity(1.0)
+        painter.restore()
         painter.setPen(QColor(self._colours().text))
         painter.drawText(self.rect().adjusted(0, 0, -6, -4), Qt.AlignmentFlag.AlignRight
                          | Qt.AlignmentFlag.AlignBottom, tiles.CREDIT)
@@ -376,8 +448,8 @@ class Canvas(QWidget):
         painter.drawRect(QRectF(x - 3, y - 3, 6, 6))
         painter.drawLine(x, y, x + length, y)
         painter.drawLine(x, y, x, y - length)
-        painter.drawText(x + length + 4, y + 4, "XYZ"[h])
-        painter.drawText(x - 4, y - length - 5, "XYZ"[v])
+        painter.drawText(x + length + 4, y + 4, self.axis_names()[h])
+        painter.drawText(x - 4, y - length - 5, self.axis_names()[v])
 
     def _crosshair(self, painter) -> None:
         """A cross through the whole view at the pointer; a linked view shows the line it can tell."""
@@ -434,9 +506,10 @@ class Canvas(QWidget):
 
     def snap(self, pos: QPointF, base=None, ignore=None) -> tuple[np.ndarray, str | None]:
         """Snap priority: anchor, vertex, edge, grid. Returns (point, anchor id)."""
-        free = self.to_world(pos, base)
+        target = self.to_world(pos, base)
         if not self.window_.snapping():
-            return free, None
+            return target, None
+        free = self.view(target)
         h, v = AXES[self.projection]
         vertices, edges = [], []
         for item in self.visible_items():
@@ -447,13 +520,13 @@ class Canvas(QWidget):
                 d = float(np.hypot(q.x() - pos.x(), q.y() - pos.y()))
                 if d < PIXELS:
                     vertices.append((item.ref[0] != "anchor", d, len(vertices), p, item.ref))
-            path = self.outline(item)
+            path = [self.view(p) for p in self.outline(item)]
             for a, b in itertools.pairwise(path):
                 ab = b[[h, v]] - a[[h, v]]
                 if not ab @ ab:
                     continue
                 t = float(np.clip((free[[h, v]] - a[[h, v]]) @ ab / (ab @ ab), 0, 1))
-                p = a + t * (b - a)
+                p = self.world(a + t * (b - a))
                 q = self.to_screen(p)
                 d = float(np.hypot(q.x() - pos.x(), q.y() - pos.y()))
                 if d < PIXELS / 2:
@@ -465,19 +538,19 @@ class Canvas(QWidget):
             if self.window_.tool == "wire" and ref[0] in ("node", "conductor"):
                 return p.copy(), None  # a new wire attaches in space, not only in this projection
             out = free.copy()
-            out[[h, v]] = p[[h, v]]
-            return out, None
+            out[[h, v]] = self.view(p)[[h, v]]
+            return self.world(out), None
         if edges:
             p, kind = min(edges, key=lambda x: x[:2])[2:]
             if self.window_.tool == "wire" and kind == "conductor":
                 return p.copy(), None
             out = free.copy()
-            out[[h, v]] = p[[h, v]]
-            return out, None
+            out[[h, v]] = self.view(p)[[h, v]]
+            return self.world(out), None
         step = self.window_.grid_step()
         out = free.copy()
         out[h], out[v] = np.round(out[h] / step) * step, np.round(out[v] / step) * step
-        return out, None
+        return self.world(out), None
 
     # --- events ----------------------------------------------------------
     def mousePressEvent(self, event) -> None:
@@ -541,8 +614,10 @@ class Canvas(QWidget):
                 self.drag = (ref, index, point, anchor, origin, True)
         self.hover = self.snap(pos, self._drawing_base())[0]
         self.camera.cursor = (self.projection, self.hover)
+        # the plan knows east and north; a turned elevation only what runs across its own screen
         h, v = AXES[self.projection]
-        self.cursor_moved.emit(f"{'XYZ'[h]} = {units.fmt(self.hover[h], 4)}   {'XYZ'[v]} = {units.fmt(self.hover[v], 4)}")
+        names, at = ("XYZ", self.hover) if self.projection == "plan" else (self.axis_names(), self.view(self.hover))
+        self.cursor_moved.emit(f"{names[h]} = {units.fmt(at[h], 4)}   {names[v]} = {units.fmt(at[v], 4)}")
         self._repaint()
 
     def leaveEvent(self, _event) -> None:
@@ -608,9 +683,9 @@ class Canvas(QWidget):
             super().keyPressEvent(event)
 
     def wheelEvent(self, event) -> None:
-        before = self.to_world(event.position())
+        before = self.view(self.to_world(event.position()))
         self.scale = float(np.clip(self.scale * 1.0015 ** event.angleDelta().y(), 0.02, 500))
-        after = self.to_world(event.position())
+        after = self.view(self.to_world(event.position()))
         h, v = AXES[self.projection]
         self.centre += before[[h, v]] - after[[h, v]]
         self._repaint()
@@ -619,7 +694,7 @@ class Canvas(QWidget):
         """Frame the drawing; ``skip`` names kinds of object that do not count, however large they are."""
         items = [i for i in self.visible_items() if i.ref[0] not in skip]
         own = [i for i in items if not _imported(i)] or items  # frame the station, not the whole import
-        points = [p for c in self.camera.canvases for i in own for p in c.outline(i)]
+        points = [c.view(p) for c in self.camera.canvases for i in own for p in c.outline(i)]
         if points:
             low, high = np.min(points, axis=0), np.max(points, axis=0)
             span = np.maximum(high - low, 40) * 1.25  # never frame just a point

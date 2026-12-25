@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from bowsim.core_em.mesher import mesh
+from bowsim.core_em.mesher import _Grid, mesh
 from bowsim.core_em.roof import PitchedRoof, ridge_along_walls, ridge_through
 from bowsim.core_em.validator import check_model
 from bowsim.schema.models import Project
@@ -114,3 +114,12 @@ def test_a_turned_roof_never_puts_its_wires_inside_each_other(kind):
                 failing.append((angle, offset))
 
     assert not failing
+
+
+def test_grid_nodes_a_millimetre_apart_are_one_node():
+    grid = _Grid()
+
+    grid.edge(np.array([0.0, 0.4525, 6.0]), np.array([1.0, 0.0, 6.0]), 0.08, None)
+    grid.edge(np.array([0.0, 0.45349, 6.0]), np.array([-1.0, 0.0, 6.0]), 0.08, None)
+
+    assert len({end for edge in grid.edges for end in edge}) == 3

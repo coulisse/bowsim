@@ -88,6 +88,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+      - name: Publish, as a pre-release for alpha, beta and release candidate versions
+        run: |
+          flags=(--generate-notes)
+          if [[ "$GITHUB_REF_NAME" =~ (a|b|rc)[0-9]+$ ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}"
         env:
           GH_TOKEN: ${{ github.token }}

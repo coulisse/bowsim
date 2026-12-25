@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.1.0a1 (alpha) - 2026-12-25
+
+First published version, for testing.
+
+### Fixed (roof grid overlap)
+- A simulation no longer fails with a building reported as overlapping itself: grid nodes of walls and roof
+  a millimetre apart are joined.
+
+### Changed (charts)
+- SWR and R/X have one panel per amateur band, with a grid, finer ticks and the values written on the points;
+  the report draws the SWR the same way. Losses and Currents have a grid too.
+
+### Added (views aligned to the house)
+- The 2D views turn with the walls of your house, so the plan, front and side views are square to it, with the
+  map and the snap grid turned too (`View > Align 2D views to house walls`, on by default).
 
 ### Fixed (zones)
 - Installation zones and the property boundary are shown again while the station is edited (layer `zones`).
