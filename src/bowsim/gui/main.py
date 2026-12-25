@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bowsim import paths, units
+from bowsim import paths, units, version
 from bowsim.antenna import mechanics
 from bowsim.core_em.deck import read_deck, write_deck
 from bowsim.core_em.engine import PYNEC, EngineError, NecEngine, make_engine
@@ -1192,7 +1192,8 @@ class MainWindow(Workspaces, QMainWindow):
     def about(self) -> None:
         QMessageBox.about(
             self, "About BowSim",
-            "<b>BowSim</b>: HF antenna simulator and optimiser (NEC-2).<br><br>"
+            f"<b>BowSim {version.label(version.installed())}</b><br>"
+            "HF antenna simulator and optimiser (NEC-2).<br><br>"
             "Author: Corrado Gerbaldo, IU1BOW.<br>"
             "This software was developed with the assistance of generative AI (Claude, by Anthropic): code, "
             "tests and documentation were largely AI-generated, and results are not independently validated "
@@ -1515,7 +1516,7 @@ class MainWindow(Workspaces, QMainWindow):
         kind = "station " if self.station else ""
         file = f" [{Path(self.doc.path).name}]" if self.doc.path else ""
         self.setWindowTitle(
-            f"BowSim: {kind}{self.doc.project.project_meta.name}{file}{' *' if self.doc.dirty else ''}")
+            f"BowSim {version.label(version.installed())}: {kind}{self.doc.project.project_meta.name}{file}{' *' if self.doc.dirty else ''}")
 
     def _fill_tree(self) -> None:
         self.tree.blockSignals(True)

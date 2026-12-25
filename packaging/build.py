@@ -42,7 +42,7 @@ def freeze(ico: Path) -> Path:
     PyInstaller.__main__.run([
         str(ROOT / "packaging/entry.py"), "--name=bowsim", "--noconfirm", "--clean", "--windowed", f"--icon={ico}",
         f"--distpath={WORK / 'frozen'}", f"--workpath={WORK / 'pyinstaller'}", f"--specpath={WORK}",
-        "--collect-all=bowsim", "--collect-all=PyNEC", "--collect-all=rasterio", "--collect-data=pyvista",
+        "--collect-all=bowsim", "--copy-metadata=bowsim", "--collect-all=PyNEC", "--collect-all=rasterio", "--collect-data=pyvista",
         "--collect-data=plotly", "--collect-data=skrf", "--collect-data=pyproj", "--collect-data=qtawesome",
         "--collect-submodules=vtkmodules", *licences])
     return WORK / "frozen/bowsim"

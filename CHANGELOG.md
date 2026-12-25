@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0a2 (alpha) - 2026-12-25
+
+### Added
+- The window title and `Help > About BowSim` show the version, marked ALPHA (or BETA) for a pre-release.
+
 ## 0.1.0a1 (alpha) - 2026-12-25
 
 First published version, for testing.

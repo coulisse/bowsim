@@ -8,7 +8,7 @@ HF (1.8 to 30 MHz) antenna simulator for Linux, built on an external NEC-2 solve
 
 ## Status
 
-**Alpha (`0.1.0a1`), for testing:** expect bugs, and check the results before you cut wire or climb.
+**Alpha (`0.1.0a2`), for testing:** expect bugs, and check the results before you cut wire or climb.
 
 | Milestone | State |
 | :-- | :-- |
