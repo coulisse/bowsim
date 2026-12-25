@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0a3 (alpha) - 2026-12-25
+
+### Changed (internal)
+- The main window code is split into modules (actions, site data, drawing, files, results, panels); no change
+  in behaviour.
+
 ## 0.1.0a2 (alpha) - 2026-12-25
 
 ### Added

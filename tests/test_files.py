@@ -1,6 +1,7 @@
 from bowsim import paths
 from bowsim.gui.document import Document
-from bowsim.gui.main import MainWindow, with_suffix
+from bowsim.gui.files import with_suffix
+from bowsim.gui.main import MainWindow
 from bowsim.schema.station import Library, Station, adopt_old_files
 
 

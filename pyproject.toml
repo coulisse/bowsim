@@ -1,6 +1,6 @@
 [project]
 name = "bowsim"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "HF antenna simulator and optimiser (NEC-2 front end) for Linux"
 readme = "README.md"
 license = "GPL-3.0-or-later"
